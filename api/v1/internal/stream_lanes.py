@@ -19,7 +19,7 @@ from typing import Optional
 
 from fastapi import APIRouter, Depends, Query
 
-from api.deps import OwnedTeamContext, get_owned_team, load_owned_league_info
+from api.deps import OwnedTeamContext, get_owned_team, get_team_of_any_sport, load_owned_league_info
 from core.responses import respond
 from schemas.stream_lane import (
     StreamLaneListResp,
@@ -35,7 +35,7 @@ router = APIRouter(prefix="/teams", tags=["stream lanes"])
 
 
 @router.post("/{team_id}/stream-lanes/plan", response_model=StreamLanePlanResp)
-async def plan_stream_lane(req: StreamLanePlanReq, team: OwnedTeamContext = Depends(get_owned_team)):
+async def plan_stream_lane(req: StreamLanePlanReq, team: OwnedTeamContext = Depends(get_team_of_any_sport)):
     """
     What a lane started now on `player_id`'s spot would do: who would hold the spot each
     remaining day of the matchup, what each adds to that day's lineup, the gain over
@@ -47,7 +47,7 @@ async def plan_stream_lane(req: StreamLanePlanReq, team: OwnedTeamContext = Depe
     422 STREAM_LANE_INVALID with `data.reason` (not_on_roster, on_ir, no_matchup_end,
     matchup_over); 409 STREAM_LANE_EXISTS (a lane already streams that spot),
     STREAM_LANE_LIMIT (the team has four open lanes), ROSTER_WRITE_BLOCKED for a league
-    whose rosters can't be changed from here.
+    whose lineups can't be read from here day by day.
     """
     league_info = await load_owned_league_info(team)
     return respond(await StreamLaneService.plan(team, league_info, req))

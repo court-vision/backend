@@ -55,6 +55,11 @@ Values. A player's value on a day is the board's `avg_points` (free agents: the
 pool's, the same measure) when their team plays and they aren't out; the planner
 turns that into what they add to the day's best lineup.
 
+Turns. In a sport whose players take turns (baseball's pitchers) a night also says
+what he is that day and the chance that he starts (`lane_nights`). He fills only the
+slots of that kind of player, and where the league limits the starts a matchup counts,
+the plan is made with those that are left (`starts_left`).
+
 Dime's holds (services/moves/steering.py, the Dime autopilot plan, step 4) are inputs to
 the same plan: an override scales a player's value on its days, a block keeps a
 free agent out of the spots on its days, a keep holds a spot's player in it. Every
@@ -74,7 +79,7 @@ made); a lane's pickup is made only while the lane is active. The Lane object ru
 step at a time for a team; the fencing is for a step rerun while its first run still
 works, and for a stop done in the database while Restate doesn't answer.
 
-The rules (`first_open_period`, `rehold_after_for`, `lane_budget`, `active_slots`,
+The rules (`first_open_period`, `rehold_after_for`, `lane_budget`, `starts_left`,
 `lane_problem`, `projections_of`, `compare_to_projection`) are pure and table-tested. A plan the
 service can't answer is an error (`optimizer_client.unavailable`): the dry run shows it, and a
 due decision is put off.
@@ -89,6 +94,8 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Iterable, Literal, Mapping, Optional, Sequence
 
+from typestry import features
+
 from peewee import IntegrityError, fn
 
 from core.compute import run_cpu
@@ -96,7 +103,7 @@ from cv_core.errors import AppError, ConflictError, NotFoundError, ProviderAuthE
 from cv_core.logging import get_logger
 from core.settings import settings
 from db.base import db, run_db
-from schemas.common import ApiStatus, LeagueInfo
+from schemas.common import ApiStatus, LeagueInfo, SportKey
 from schemas.flows import LanePlan, TakeLane, UpdateLane
 from schemas.lineup_editor import AcquisitionState, LineupPlayer, LineupState
 from schemas.scheduled_pickup import LaneNotice, PickupLane, ScheduledPickupPlayer
@@ -124,10 +131,9 @@ from services.moves.lineup_editor_service import (
     _roster_slots,
     slot_counts_of,
 )
-from services.leagues.lineup_planner import ACTIVE_SLOT_IDS, IR_SLOT_ID, OUT_STATUSES
+from services.leagues.lineup_planner import OUT_STATUSES
 from services.moves.move_door import RosterWriteBlocked
 from services.leagues.providers import get_provider_adapter, unavailable_message
-from services.leagues.providers.identity import nba_ids_by_espn_id
 from services.moves.scheduled_pickup_service import (
     EXECUTED,
     IN_PROGRESS,
@@ -141,7 +147,7 @@ from services.numbers import optimizer_client
 from services.numbers.multi_stream_planner import MultiStreamPlan, Streamer
 from services.moves.steering import NO_STEER, LaneSteer, holds_for, lane_steer
 from services.numbers.stream_planner import DayPlayer
-from cv_core.espn_vocab import POSITION_MAP, UTIL_SLOT_ID, normalize_nba_abbrev
+from services.sports import BASKETBALL, SportFacts, facts_of
 
 log = get_logger("stream_lane")
 
@@ -204,7 +210,7 @@ def _invalid(reason: str, message: str) -> StreamLaneInvalid:
 class LaneDay:
     period: int                      # ESPN scoring period
     nba_date: date
-    teams: frozenset[str]            # normalized NBA tricodes with a game that day
+    teams: frozenset[str]            # the teams with a game that day, by the code `SportFacts.team_code` gives
     first_tip: Optional[datetime]    # UTC; None when nobody plays
 
 
@@ -213,7 +219,7 @@ class PoolPlayer:
     """A free agent the lane could take."""
     player_id: int
     name: str
-    team: str                        # normalized NBA tricode
+    team: str                        # as `LaneDay.teams` has it
     eligible: frozenset[int]         # active slot ids
     value: float                     # per game
     default_position_id: Optional[int] = None
@@ -270,21 +276,6 @@ def lane_budget(acq: Optional[AcquisitionState], days: Sequence[LaneDay], pendin
     return Budget(adds, (None,) * n)
 
 
-# ESPN's combo slots, from the base positions the pool keeps.
-_COMBOS = {7: {"SG", "SF"}, 8: {"PG", "SG", "SF", "PF", "G", "F"}, 9: {"PF", "C"}, 10: {"SF", "PF", "C", "F"}}
-_BASE = ("PG", "SG", "SF", "PF", "C", "G", "F")
-
-
-def active_slots(valid_positions: Iterable[str]) -> frozenset[int]:
-    """The active slots a pool player may fill. The pool keeps base positions (PG … C, G, F) and
-    UT; the combo slots follow from them, and every player can fill UT."""
-    names = {p.upper() for p in valid_positions}
-    slots = {POSITION_MAP[n] for n in _BASE if n in names}
-    slots |= {slot for slot, bases in _COMBOS.items() if names & bases}
-    slots.add(UTIL_SLOT_ID)
-    return frozenset(slots)
-
-
 def _is_out(injury_status: Optional[str]) -> bool:
     return (injury_status or "ACTIVE").upper() in OUT_STATUSES
 
@@ -297,22 +288,51 @@ def _value_of(values: Optional[Mapping[int, float]], player_id: int, default: fl
 
 
 DayValues = Mapping[int, Sequence[Optional[float]]]
+#: What each player is on each day, in a sport whose players take turns: the kind of player, and the chance he starts
+DayTurns = Mapping[int, Sequence[Optional[features.NightAs]]]
+
+
+async def lane_nights(league_info: LeagueInfo, espn_ids: Sequence[int], days: Sequence[date], *,
+                      context: Optional[Mapping[str, Any]] = None) -> tuple[dict[int, tuple], dict[int, tuple]]:
+    """Each player's expected points on each of `days` off the pricing engine, by ESPN id, under the
+    scoring the board's and the pool's values are computed under: his line that night times the
+    chance he plays it (`services.numbers.stream_rank.player_prices`). None on a day his team is off or past
+    the engine's reach; a player the engine does not price is absent. And what he is on each (`DayTurns`),
+    empty in a sport where everybody plays whenever his team does. Raises `unavailable()` when
+    the features service can't answer, so the lane waits (`pricing_unavailable`)."""
+    from services.numbers import stream_rank# here: it reads daily_actions_service, which reads the boards
+
+    facts, ids = facts_of(league_info), sorted({int(e) for e in espn_ids})
+    ours = await run_db("lane.nba_ids", facts.player_ids, ids) if ids else {}
+    priced = await stream_rank.player_prices(league_info, ours.values(), days=list(days), context=context)
+    found = {espn: priced[his] for espn, his in ours.items() if his in priced}
+    nights = {espn: p.nights for espn, p in found.items() if p.nights is not None}
+    turns = {espn: p.nights_as for espn, p in found.items() if p.nights_as is not None}
+    reach = facts.today() + timedelta(days=stream_rank.REACH_DAYS)
+    for espn in turns:          # a day without a price is one he rests on, whether or not his team plays
+        nights[espn] = tuple(0.0 if v is None and day <= reach else v for v, day in zip(nights[espn], days))
+    return nights, turns
 
 
 async def lane_day_values(league_info: LeagueInfo, espn_ids: Sequence[int], days: Sequence[date], *,
                           context: Optional[Mapping[str, Any]] = None) -> dict[int, tuple]:
-    """Each player's expected points on each of `days` off the pricing engine, by ESPN id, under the
-    scoring the board's and the pool's values are computed under: his line that night times the
-    chance he plays it (`services.numbers.stream_rank.player_prices`). None on a day his team is off or past
-    the engine's reach; a player the engine does not price is absent. Raises `unavailable()` when
-    the features service can't answer, so the lane waits (`pricing_unavailable`)."""
-    from services.numbers import stream_rank# here: it reads daily_actions_service, which reads the boards
+    """The first of `lane_nights`' two."""
+    return (await lane_nights(league_info, espn_ids, days, context=context))[0]
 
-    ids = sorted({int(e) for e in espn_ids})
-    nba_ids = await run_db("lane.nba_ids", nba_ids_by_espn_id, ids) if ids else {}
-    priced = await stream_rank.player_prices(league_info, nba_ids.values(), days=list(days), context=context)
-    return {espn: found.nights for espn, nba in nba_ids.items()
-            if (found := priced.get(nba)) is not None and found.nights is not None}
+
+def starts_left(board: LineupState, first: date, tonight: DayTurns, facts: SportFacts) -> Optional[int]:
+    """How many more starts the league's limit has room for when `first`, a plan's first day, begins: what it has
+    left now, less those still to come today (`tonight`: what each player is on the board's day) when the plan
+    begins on a later one. None without a limit."""
+    limit = board.limit
+    if limit is None:
+        return None
+    left = math.ceil(limit.most - limit.before - limit.today)
+    if board.nba_date and first > date.fromisoformat(board.nba_date):
+        to_come = (tonight[p.player_id][0] for p in board.players if p.player_id in tonight and not p.game_started
+                   and p.lineup_slot_id in facts.sport.active_slot_ids)
+        left -= round(sum(night["starts"] for night in to_come if night is not None))
+    return max(0, left)
 
 
 def pool_night(f: PoolPlayer, i: int, days: Sequence[LaneDay], values: Optional[Mapping[int, float]] = None,
@@ -321,7 +341,7 @@ def pool_night(f: PoolPlayer, i: int, days: Sequence[LaneDay], values: Optional[
     price off the pricing engine where `day_values` answers (never over a value function), else
     his value per game; at his share of it under Dime's holds. `lane_problem` counts a stream's night
     this way, and a cut of the pool made before the plan ranks on the same number."""
-    if not f.team or normalize_nba_abbrev(f.team) not in days[i].teams:
+    if not f.team or f.team not in days[i].teams:
         return 0.0
     row = day_values.get(f.player_id) if day_values and values is None else None
     live = row[i] if row is not None and i < len(row) else None
@@ -342,13 +362,16 @@ class LaneProblem:
     day_limits: tuple[Optional[int], ...]
     rehold_after: int
     position_room: dict[int, list[int]]
+    sport: SportKey = "nba"
+    starts_left: Optional[int] = None
 
     def answer(self, context: Mapping[str, Any]) -> MultiStreamPlan:
         """The plan from the Rust service, in one call; raises `optimizer_client.unavailable()` when
         it can't answer."""
         return optimizer_client.answer_plan(
             self.holders, self.candidates, self.rest_by_day, self.slots, adds=self.adds, day_limits=self.day_limits,
-            rehold_after=self.rehold_after, position_room=self.position_room, context=context)
+            rehold_after=self.rehold_after, position_room=self.position_room, sport=self.sport,
+            starts_left=self.starts_left, context=context)
 
 
 def plan_lanes(board: LineupState, holder_ids: Sequence[int], pool: Sequence[PoolPlayer], days: Sequence[LaneDay],
@@ -370,7 +393,8 @@ async def solve_lanes(problem: LaneProblem, context: Mapping[str, Any]) -> Multi
 def lane_problem(board: LineupState, holder_ids: Sequence[int], pool: Sequence[PoolPlayer], days: Sequence[LaneDay],
                  pending: Sequence[PendingPickup], budget: Budget, rehold_after: int,
                  values: Optional[Mapping[int, float]] = None, steer: LaneSteer = NO_STEER,
-                 day_values: Optional[DayValues] = None) -> LaneProblem:
+                 day_values: Optional[DayValues] = None, turns: Optional[DayTurns] = None,
+                 starts_left: Optional[int] = None) -> LaneProblem:
     """The question for the spots `holder_ids` hold over `days`, together: they share the adds and
     the lineup's seats. The rest of the roster is the board's (IR aside) with the pending pickups
     made on their days; a free agent on the roster or already scheduled is not a candidate. ESPN's
@@ -386,16 +410,37 @@ def lane_problem(board: LineupState, holder_ids: Sequence[int], pool: Sequence[P
     of his per-game average on the days it answers for, roster and pool alike. A player or a day
     it leaves out keeps the average, and a value function (`values`) is never overridden by it.
 
+    `turns` is what each player is on each of `days`, in a sport whose players take turns: he fills the slots of
+    that kind of player alone, and the chance that he starts counts against `starts_left`. One who is now this kind
+    and now the other keeps the slots of both while he is a stream.
+
     `steer` is Dime's holds over `days` (services/moves/steering.py): an override scales a player's value
     on its days, roster and pool alike; a block keeps a free agent from being added on its days; a
     keep holds a spot's player in it on its days. Without holds the plan is the same as before."""
+    facts = facts_of(board)
+    sport = facts.sport
     slots = slot_counts_of(board)
     spot_ids = set(holder_ids)
     on_board = {p.player_id: p for p in board.players}
     by_id = {f.player_id: f for f in pool}
 
     def plays(team: Optional[str], day: LaneDay) -> bool:
-        return bool(team) and normalize_nba_abbrev(team) in day.teams
+        return bool(team) and facts.team_code(team) in day.teams
+
+    def turn(player_id: int, i: int) -> Optional[features.NightAs]:
+        row = turns.get(player_id) if turns else None
+        return row[i] if row is not None and i < len(row) else None
+
+    def chances(player_id: int) -> tuple[float, ...]:
+        return tuple(his["starts"] if (his := turn(player_id, i)) is not None else 0.0 for i in range(len(days)))
+
+    def day_player(player_id: int, value: float, eligible: frozenset[int], i: int) -> DayPlayer:
+        his = turn(player_id, i)
+        if his is None:
+            return DayPlayer(player_id, value, eligible)
+        kind = sport.player_kinds[his["kind"]]
+        own = frozenset(s.id for s in sport.slots if s.player == kind)
+        return DayPlayer(player_id, value, eligible & own, his["starts"])
 
     def priced(player_id: int, i: int) -> Optional[float]:
         row = day_values.get(player_id) if day_values and values is None else None
@@ -410,26 +455,27 @@ def lane_problem(board: LineupState, holder_ids: Sequence[int], pool: Sequence[P
         return base * steer.share(p.player_id, i)
 
     def roster_slots(p: LineupPlayer) -> frozenset[int]:
-        return frozenset(s for s in p.eligible_slot_ids if s in ACTIVE_SLOT_IDS)
+        return frozenset(p.eligible_slot_ids) & sport.active_slot_ids
 
     def pool_value(f: PoolPlayer, i: int) -> float:
         return pool_night(f, i, days, values, day_values, steer)
 
     rest_by_day: list[list[DayPlayer]] = []
     for i, day in enumerate(days):
-        rest = [DayPlayer(p.player_id, roster_value(p, i), roster_slots(p)) for p in board.players
-                if p.player_id not in spot_ids and p.lineup_slot_id != IR_SLOT_ID]
+        rest = [day_player(p.player_id, roster_value(p, i), roster_slots(p), i) for p in board.players
+                if p.player_id not in spot_ids and p.lineup_slot_id != sport.ir_slot_id]
         for pk in pending:
             if pk.period <= day.period:
                 rest = [r for r in rest if r.player_id != pk.drop_player_id]
                 if pk.add_player_id in by_id:
                     f = by_id[pk.add_player_id]
-                    rest.append(DayPlayer(f.player_id, pool_value(f, i), f.eligible))
+                    rest.append(day_player(f.player_id, pool_value(f, i), f.eligible, i))
         rest_by_day.append(rest)
 
     span = range(len(days))
     holders = [Streamer(pid, tuple(roster_value(on_board[pid], i) for i in span), roster_slots(on_board[pid]),
-                        position=on_board[pid].default_position_id, kept=steer.kept.get(pid, frozenset()))
+                        position=on_board[pid].default_position_id, kept=steer.kept.get(pid, frozenset()),
+                        starts=chances(pid) if turns else ())
                for pid in holder_ids]
     taken = {p.player_id for p in board.players} | {pk.add_player_id for pk in pending}
     candidates: list[Streamer] = []
@@ -441,7 +487,8 @@ def lane_problem(board: LineupState, holder_ids: Sequence[int], pool: Sequence[P
         blocked = steer.no_add.get(f.player_id, frozenset())
         if start < len(days) and not all(i in blocked for i in range(start, len(days))):
             candidates.append(Streamer(f.player_id, tuple(pool_value(f, i) for i in span), f.eligible, start,
-                                       f.default_position_id, no_add=blocked))
+                                       f.default_position_id, no_add=blocked,
+                                       starts=chances(f.player_id) if turns else ()))
 
     limits = {int(k): int(v) for k, v in board.position_limits.items() if int(v) > 0}
     position = {f.player_id: f.default_position_id for f in pool}
@@ -457,7 +504,7 @@ def lane_problem(board: LineupState, holder_ids: Sequence[int], pool: Sequence[P
         for pos, limit in limits.items():
             room[pos].append(max(0, limit - held[pos]))
     return LaneProblem(holders, candidates, rest_by_day, dict(slots), budget.adds, tuple(budget.day_limits),
-                       rehold_after, room)
+                       rehold_after, room, sport.key, starts_left)
 
 
 def projections_of(plan: MultiStreamPlan, days: Sequence[LaneDay], players: Mapping[int, LanePlayer], *,
@@ -509,26 +556,18 @@ def _pickup_model():
     return Pickup
 
 
-def _days(start_period: int, end_period: int, base_period: int, base_date: date) -> list[LaneDay]:
+def _days(start_period: int, end_period: int, base_period: int, base_date: date,
+          facts: SportFacts = BASKETBALL) -> list[LaneDay]:
     """ESPN days start..end with who plays and the first tip-off, dated from the board's day: one
     read of the schedule for the whole range."""
-    from cv_core.db.models.nba.games import Game
-    first = base_date + timedelta(days=start_period - base_period)
-    last = base_date + timedelta(days=end_period - base_period)
-    teams: dict[date, set[str]] = {}
-    tips: dict[date, Any] = {}
-    games = (Game.select(Game.game_date, Game.home_team_id, Game.away_team_id, Game.start_time_et)
-             .where(Game.game_date.between(first, last)))
-    for g in games:
-        teams.setdefault(g.game_date, set()).update((g.home_team_id, g.away_team_id))
-        if g.start_time_et is not None and (g.game_date not in tips or g.start_time_et < tips[g.game_date]):
-            tips[g.game_date] = g.start_time_et
+    dates = {period: base_date + timedelta(days=period - base_period) for period in range(start_period, end_period + 1)}
+    games = facts.games(list(dates.values()))
     out: list[LaneDay] = []
-    for period in range(start_period, end_period + 1):
-        day = base_date + timedelta(days=period - base_period)
-        tip = tips.get(day)
-        out.append(LaneDay(period, day, frozenset(normalize_nba_abbrev(t) for t in teams.get(day, ())),
-                           et_at(day, tip) if tip else None))
+    for period, day in dates.items():
+        on = games.get(day, [])
+        tips = [et_at(g.game_date, g.start_time_et) for g in on if g.start_time_et is not None]
+        out.append(LaneDay(period, day, frozenset(facts.team_code(t) for g in on for t in (g.home_team_id, g.away_team_id)),
+                           min(tips, default=None)))
     return out
 
 
@@ -879,10 +918,10 @@ class StreamLaneService:
         resp = await adapter.get_free_agents(league_info, FA_COUNT, team_id=team_id)
         if resp.status != ApiStatus.SUCCESS:
             raise RuntimeError(resp.message or "could not read the free-agent pool")
-        return StreamLaneService._pool_players(resp.data or [])
+        return StreamLaneService._pool_players(resp.data or [], facts_of(league_info))
 
     @staticmethod
-    def _pool_players(free_agents: Sequence[Any]) -> list[PoolPlayer]:
+    def _pool_players(free_agents: Sequence[Any], facts: SportFacts = BASKETBALL) -> list[PoolPlayer]:
         """Pool players from a free-agent read: out players left out, a waiver claim available
         the day after its waivers clear."""
         out: list[PoolPlayer] = []
@@ -894,7 +933,7 @@ class StreamLaneService:
                 if fa.waivers_until is None:
                     continue
                 available_on = fa.waivers_until + timedelta(days=1)
-            out.append(PoolPlayer(fa.player_id, fa.name, normalize_nba_abbrev(fa.team), active_slots(fa.valid_positions),
+            out.append(PoolPlayer(fa.player_id, fa.name, facts.team_code(fa.team), facts.start_slots(fa.valid_positions),
                                   float(fa.avg_points or 0.0), fa.default_position_id, available_on))
         return out
 
@@ -920,7 +959,8 @@ class StreamLaneService:
         """The plan for the spots `holders` hold, together, from `start_period`: the lanes `lane_ids`
         decide it, so their own pending pickups (if any) are not taken as given."""
         base_period, base_date = StreamLaneService._board_today(board)
-        days = await run_db("lane.days", _days, start_period, end_period, base_period, base_date)
+        facts = facts_of(league_info)
+        days = await run_db("lane.days", _days, start_period, end_period, base_period, base_date, facts)
         deciding = set(lane_ids)
         pending = [p for p in await run_db("lane.pending", _pending_pickups, team_id) if p.lane_id not in deciding]
         # An open lane's holder stays its own even off the roster (a paused lane's can be dropped): a
@@ -933,14 +973,17 @@ class StreamLaneService:
         # Dime's holds on the team (keeps, blocks, overrides) enter the plan as inputs
         steer = lane_steer(await holds_for(team_id, base_date), [d.nba_date for d in days])
         # Each night priced by the pricing engine, the roster and the pool alike
-        day_values = await lane_day_values(
-            league_info, [p.player_id for p in board.players] + [f.player_id for f in pool],
-            [d.nba_date for d in days], context={"team_id": team_id, "caller": "stream_lanes"})
+        context = {"team_id": team_id, "caller": "stream_lanes"}
+        roster = [p.player_id for p in board.players]
+        day_values, turns = await lane_nights(league_info, roster + [f.player_id for f in pool],
+                                              [d.nba_date for d in days], context=context)
+        tonight = (await lane_nights(league_info, roster, [base_date], context=context))[1] if board.limit else {}
         problem = await run_cpu("lane.problem", lane_problem, board, [h.player_id for h in holders], pool, days,
-                                pending, budget, rehold_after, None, steer, day_values)
+                                pending, budget, rehold_after, None, steer, day_values, turns,
+                                starts_left(board, days[0].nba_date, tonight, facts))
         plan = await solve_lanes(problem, {"caller": "stream_lanes", "team_id": team_id})
         held = {pid for spot in plan.spots for pid in spot} | set(plan.holder_ids)
-        nba_ids = await run_db("lane.nba_ids", nba_ids_by_espn_id, sorted(held))
+        nba_ids = await run_db("lane.nba_ids", facts.player_ids, sorted(held))
         players = {p.player_id: _lane_player(p.player_id, p.name, p.team, nba_ids) for p in board.players
                    if p.player_id in held}
         players.update({f.player_id: _lane_player(f.player_id, f.name, f.team, nba_ids) for f in pool
@@ -972,10 +1015,12 @@ class StreamLaneService:
                 and lane.end_period == end_period and lane.holder_player_id in on_board and lane.id not in waiting]
 
     @staticmethod
-    async def _setup(team, league_info: LeagueInfo, player_id: int, now: datetime):
-        """The board, the spot's player, and the horizon a lane started now would plan."""
-        adapter = get_provider_adapter(league_info.provider)
-        if not adapter.capabilities(league_info).transactions:
+    async def _setup(team, league_info: LeagueInfo, player_id: int, now: datetime, *, to_start: bool = True):
+        """The board, the spot's player, and the horizon a lane started now would plan. One is planned
+        (`to_start` false) wherever a lineup is read day by day, and started only where moves are sent too."""
+        adapter, facts = get_provider_adapter(league_info.provider), facts_of(league_info)
+        can = adapter.capabilities(league_info)
+        if not (can.transactions if to_start else can.lineup_read and facts.sport.lineup_period == "day"):
             raise RosterWriteBlocked(message=unavailable_message("roster_changes", league_info.provider),
                                      data={"reason": "provider_not_supported"})
         slots = _roster_slots(team)
@@ -983,7 +1028,7 @@ class StreamLaneService:
         holder = next((p for p in board.players if p.player_id == player_id), None)
         if holder is None:
             raise _invalid("not_on_roster", "That player is not on your roster")
-        if holder.lineup_slot_id == IR_SLOT_ID:
+        if holder.lineup_slot_id == facts.sport.ir_slot_id:
             raise _invalid("on_ir", f"{holder.name} is on IR — a lane streams an active spot")
         if holder.player_id in await roster_protection.ids(team.team_id):
             # A lane drops its spot's player at its first switch (Dime's lane chips come through here too)
@@ -991,7 +1036,7 @@ class StreamLaneService:
                                                "unprotect him in the Week desk to stream his spot")
         period, today_date = StreamLaneService._board_today(board)
         end_period, end_date = StreamLaneService._end_period(board)
-        today = (await run_db("lane.days", _days, period, period, period, today_date))[0]
+        today = (await run_db("lane.days", _days, period, period, period, today_date, facts))[0]
         start_period = first_open_period(today, now)
         if start_period > end_period:
             raise _invalid("matchup_over", "The matchup has no day left a pickup could count for")
@@ -1018,11 +1063,11 @@ class StreamLaneService:
         open_lanes = await run_db("lane.open", _open_lanes, team.team_id)
         StreamLaneService._check_room(open_lanes, req.player_id)
         adapter, board, holder, start, end, end_date, rehold = await StreamLaneService._setup(
-            team, league_info, req.player_id, now)
+            team, league_info, req.player_id, now, to_start=False)
         prepared, together = await StreamLaneService._plan_with(team, league_info, adapter, board, holder, start, end,
                                                                 rehold, now, open_lanes)
         projection = prepared.projections[-1]
-        window = await run_db("lane.window", _window_for, prepared.days[0].nba_date)
+        window = await run_db("lane.window", _window_for, prepared.days[0].nba_date, facts_of(league_info))
         others = [StreamLanePlanOther(lane_id=lane.id, holder=prepared.players[lane.holder_player_id], projection=p)
                   for lane, p in zip(together, prepared.projections)]
         return StreamLanePlanResp(
@@ -1051,7 +1096,7 @@ class StreamLaneService:
         prepared, together = await StreamLaneService._plan_with(team, league_info, adapter, board, holder, start, end,
                                                                 rehold, now, open_lanes)
         projection = prepared.projections[-1]
-        window = await run_db("lane.window", _window_for, prepared.days[0].nba_date)
+        window = await run_db("lane.window", _window_for, prepared.days[0].nba_date, facts_of(league_info))
         from services.steps import lane_flow
         lane = await lane_flow.start(team.team_id, TakeLane(
             lane_id=await run_db("lane.next_id", _next_lane_id), user_id=team.user_id,
@@ -1078,7 +1123,7 @@ class StreamLaneService:
         ids = {lane.holder_player_id for lane in lanes} | {lane.original_player_id for lane in lanes}
         ids |= {pid for es in events.values() for e in es
                 for pid in (e.add_player_id, e.drop_player_id, e.projected_player_id) if pid}
-        nba_ids = await run_db("lane.nba_ids", nba_ids_by_espn_id, sorted(ids)) if ids else {}
+        nba_ids = await run_db("lane.nba_ids", BASKETBALL.player_ids, sorted(ids)) if ids else {}
         shaped = [lane_schema(lane, events[lane.id], statuses, nba_ids) for lane in lanes]
         open_ = sorted((s for s in shaped if s.status in (ACTIVE, PAUSED)), key=lambda s: (s.created_at, s.id))
         recent = sorted((s for s in shaped if s.status == ENDED), key=lambda s: s.ended_at or s.created_at, reverse=True)
@@ -1145,11 +1190,12 @@ class StreamLaneService:
         if any(p.lane_id != lane.id and p.drop_player_id == holder.player_id for p in pending):
             raise _invalid("scheduled_out", f"A pickup already scheduled drops {holder.name} — cancel it first")
         period, today_date = StreamLaneService._board_today(board)
-        today = (await run_db("lane.days", _days, period, period, period, today_date))[0]
+        today = (await run_db("lane.days", _days, period, period, period, today_date, facts_of(league_info)))[0]
         nxt = max(lane.next_period, first_open_period(today, now))
         if nxt > lane.end_period:
             return None
-        window = await run_db("lane.window", _window_for, today_date + timedelta(days=nxt - period))
+        window = await run_db("lane.window", _window_for, today_date + timedelta(days=nxt - period),
+                              facts_of(league_info))
         return dict(next_period=nxt, next_decision_at=window.not_before_at)
 
     @staticmethod
@@ -1303,7 +1349,8 @@ class StreamLaneService:
                 await StreamLaneService._wait(lane, now, "no_scoring_period")
             return notices
         today_period, today_date = board.scoring_period_id, date.fromisoformat(board.nba_date)
-        today = (await run_db("lane.days", _days, today_period, today_period, today_period, today_date))[0]
+        today = (await run_db("lane.days", _days, today_period, today_period, today_period, today_date,
+                              facts_of(league_info)))[0]
         open_period = first_open_period(today, now)
         on_board = {p.player_id: p for p in board.players}
 
@@ -1366,7 +1413,7 @@ class StreamLaneService:
         team_id = group[0].lane.team_id
         notices: list[LaneNotice] = []
         day_date = today_date + timedelta(days=period - today_period)
-        window = await run_db("lane.window", _window_for, day_date)
+        window = await run_db("lane.window", _window_for, day_date, facts_of(league_info))
         if window.not_before_at > now:
             # Too early: a pickup for the day can't be made before its window opens (the day
             # before's first tip-off), so the decision waits to be made with the pool as it is then.
@@ -1400,7 +1447,8 @@ class StreamLaneService:
         # tip-off). After the last day, the run at its first tip-off ends the lanes (once their last
         # pickups have settled).
         if period < end_period:
-            next_window = await run_db("lane.window", _window_for, day.nba_date + timedelta(days=1))
+            next_window = await run_db("lane.window", _window_for, day.nba_date + timedelta(days=1),
+                                       facts_of(league_info))
             next_at = next_window.not_before_at
         else:
             next_at = window.deadline_at or rollover_at(day.nba_date + timedelta(days=1))

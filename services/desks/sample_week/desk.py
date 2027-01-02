@@ -4,13 +4,14 @@ of the reads:
 
     GET  /week/sample              -> about()         breakouts, the teams' schedules, the finished weeks
     POST /week/sample/desk         -> desk(ask)       POST /teams/{id}/desk, with the pickups, lanes and
-                                                      protected players a real desk reads apart; `sport`
-                                                      asks for another sport's instead (to_look_at.py)
+                                                      protected players a real desk reads apart
     POST /week/sample/desk/market  -> market(ask)     POST /teams/{id}/desk/market
     GET  /week/sample/player-lines -> player_lines(window)    GET /teams/{id}/player-lines
     POST /week/sample/actions      -> actions(ask)    GET  /teams/{id}/actions
     POST /week/sample/lane-plan    -> lane_plan(ask)  POST /teams/{id}/stream-lanes/plan
     POST /week/sample/terminal/..  -> terminal(what, ask)   GET /terminal/{id}/{what}, all but the news
+
+`sport` asks the desk, the market and a lane's plan of another sport's sample instead (to_look_at.py).
 
 The features service works them out as it does a real team's. It is given the sample's own prices: its
 engine knows these players at today's.
@@ -18,7 +19,7 @@ engine knows these players at today's.
 from __future__ import annotations
 
 import asyncio
-from datetime import date, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any, Optional, Sequence
 
 from typestry import features
@@ -40,6 +41,7 @@ from schemas.sample_week import (
 from schemas.scheduled_pickup import ScheduledPickupListData
 from schemas.stream_lane import (
     LanePlayer,
+    LaneProjection,
     StreamLaneListData,
     StreamLanePlan,
     StreamLanePlanOther,
@@ -65,19 +67,21 @@ from services.leagues.lineup_planner import IrAction, Plan
 from services.nba.player_lines_service import PlayerLinesService
 from services.desks.sample_week import to_look_at
 from services.desks.sample_week import week as sample
-from services.moves.scheduled_pickup_service import et_at
+from services.moves.scheduled_pickup_service import attempt_window, et_at
 from services.moves.stream_lane_service import (
     LaneDay,
     PendingPickup,
     PoolPlayer,
-    active_slots,
+    StreamLaneInvalid,
     first_open_period,
     lane_budget,
     lane_problem,
     projections_of,
     rehold_after_for,
     solve_lanes,
+    starts_left,
 )
+from services.sports import BASKETBALL
 from cv_core.espn_vocab import normalize_nba_abbrev
 from cv_core.sports import NBA, sport_of
 
@@ -96,6 +100,16 @@ def _week(state: sample.State) -> week_desk.Week:
 def _to_look_at(league: to_look_at.SampleLeague) -> week_desk.Week:
     return week_desk.Week(body=league.facts, read_at=int(league.now.timestamp() * 1000), history=league.history(),
                           boards_id=week_desk.boards_id(league.facts["boards"]))
+
+
+def _looked_at(league: to_look_at.SampleLeague, week: week_desk.Week, ask: WeekDeskBase) -> features.DeskFacts:
+    """The facts beside a week to look at. One with free agents is marked a sample's, so that a move with them can be
+    staged: what keeps it from being sent is its board, which the desk reads too."""
+    facts = week_desk.desk_facts(week, ask, now=league.now, lanes=(), pickups=(), protected=(), schedules={})
+    if not league.held:
+        return facts
+    agents: list[Any] = [league.held.get(f.player_id, dumped(f)) for f in ask.free_agents]
+    return {**facts, "schedules": league.schedules(), "sample": True, "free_agents": agents}
 
 
 def _finished(period: int) -> week_desk.Week:
@@ -141,8 +155,7 @@ async def desk(ask: SampleDeskReq) -> SampleDeskResp:
     if ask.sport != NBA.key:
         league = to_look_at.league(ask.sport)
         week = _to_look_at(league)
-        # Not marked a sample's, which is what lets one take a send: this one is to look at, as its board says.
-        facts = week_desk.desk_facts(week, ask, now=league.now, lanes=(), pickups=(), protected=(), schedules={})
+        facts = _looked_at(league, week, ask)
         if week_desk.plans_today(ask, week):
             fill, _ = await _plan_day(league.board(league.today), ir=False)
             today = [(m.player_id, m.to_slot_id) for m in fill.moves]
@@ -171,11 +184,16 @@ def _pool(state: sample.State, day: Optional[int]) -> list[Any]:
 
 async def market(ask: SampleMarketReq) -> WeekDeskMarketResp:
     """The sample's free agents weighed against the week as it is staged."""
-    state = sample.after(ask.sent)
-    week, pool = _week(state), week_desk.pool_of(_pool(state, ask.day))
+    if ask.sport != NBA.key:
+        league = to_look_at.league(ask.sport)
+        week, pool = _to_look_at(league), week_desk.pool_of(league.free_agents(ask.day))
+        facts = _looked_at(league, week, ask)
+    else:
+        state = sample.after(ask.sent)
+        week, pool = _week(state), week_desk.pool_of(_pool(state, ask.day))
+        facts = _facts(state, week, ask, pool["rows"])
     return WeekDeskMarketResp(status=ApiStatus.SUCCESS, message=f"{len(pool['rows'])} free agents",
-                              data=await week_desk.weigh(week, _facts(state, week, ask, pool["rows"]), pool,
-                                                         ask, CONTEXT))
+                              data=await week_desk.weigh(week, facts, pool, ask, CONTEXT))
 
 
 async def player_lines(window: str) -> PlayerLinesResp:
@@ -236,13 +254,53 @@ def _lane_days(first: int) -> list[LaneDay]:
 def _lane_pool(state: sample.State) -> list[PoolPlayer]:
     """The free agents a lane may take: none another lane's spot belongs to."""
     reserved = {o.holder.player_id for o in state.lanes}
-    return [PoolPlayer(f.player_id, f.name, normalize_nba_abbrev(f.team), active_slots(f.valid_positions),
+    return [PoolPlayer(f.player_id, f.name, normalize_nba_abbrev(f.team), BASKETBALL.start_slots(f.valid_positions),
                        f.avg_points_season, available_on=f.waivers_until and f.waivers_until + timedelta(days=1))
             for f in state.free_agents() if f.player_id not in reserved]
 
 
+async def _lane_to_look_at(league: to_look_at.SampleLeague, holder: int) -> StreamLanePlanResp:
+    """`lane_plan` in a sample to look at: no other lane or pickup, and no limit on adds."""
+    now, sport = league.now.astimezone(timezone.utc), league.espn
+    boards = [league.board(day) for day in range(league.today, len(league.days))]
+    on_board = {p.player_id: p for p in boards[0].players}
+    if holder not in on_board or on_board[holder].lineup_slot_id == sport.sport.ir_slot_id:
+        raise StreamLaneInvalid()
+
+    def lane_day(day: int) -> LaneDay:
+        on, starts = league.days[day], league.first_start(league.days[day])
+        teams = frozenset(t for g in league.games[day] for t in (g.home_team_id, g.away_team_id))
+        return LaneDay(league.period(day), on, teams, et_at(on, starts) if starts else None)
+
+    first = first_open_period(lane_day(league.today), now) - league.period(0)
+    days = [lane_day(day) for day in range(first, len(league.days))]
+    pool = [PoolPlayer(f["player_id"], f["name"], f["team"], sport.start_slots(f["valid_positions"]), f["avg_points_season"],
+                       available_on=f["waivers_until"] and date.fromisoformat(f["waivers_until"]) + timedelta(days=1))
+            for f in league.free_agents()]
+    (nights, turns), (_, tonight) = league.nights(first), league.nights(league.today)
+    board, budget, rehold = boards[first - league.today], lane_budget(None, days, ()), rehold_after_for(None)
+    problem = lane_problem(board, [holder], pool, days, (), budget, rehold, day_values=nights, turns=turns,
+                           starts_left=starts_left(boards[0], days[0].nba_date, tonight, sport))
+    plan = await solve_lanes(problem, {**CONTEXT, "caller": "stream_lanes"})
+    players = {p["id"]: LanePlayer(player_id=p["id"], name=p["name"], team=p["team"], nba_player_id=p["id"])
+               for p in (*league.data["roster"], *league.data["free_agents"])}
+    [mine] = projections_of(plan, days, players, adds_left=budget.adds, rehold_after=rehold, now=now)
+    window = attempt_window(days[0].nba_date, first_tip=league.first_start)
+    return _planned(players[holder], days, max(window.not_before_at, now), mine, [])
+
+
+def _planned(holder: LanePlayer, days: Sequence[LaneDay], decides_at: datetime, mine: LaneProjection,
+             others: list[StreamLanePlanOther]) -> StreamLanePlanResp:
+    return StreamLanePlanResp(
+        status=ApiStatus.SUCCESS, message=f"Projected gain {mine.gain:+.1f} with {mine.adds} add(s)",
+        data=StreamLanePlan(holder=holder, start_period=days[0].period, end_period=days[-1].period,
+                            end_date=days[-1].nba_date, first_decision_at=decides_at, projection=mine, others=others))
+
+
 async def lane_plan(ask: SampleLaneReq) -> StreamLanePlanResp:
     """What a stream lane on a player's spot would do, planned with the lanes already running."""
+    if ask.sport != NBA.key:
+        return await _lane_to_look_at(to_look_at.league(ask.sport), ask.player_id)
     state = sample.after(ask.sent)
     board = sample.board(state, sample.TODAY + 1)       # a lane starts tomorrow, on tomorrow's roster
     holder = sample.lane_spot(state, ask.player_id)
@@ -264,13 +322,8 @@ async def lane_plan(ask: SampleLaneReq) -> StreamLanePlanResp:
     players = {p["id"]: LanePlayer(player_id=p["id"], name=p["name"], team=p["team"], nba_player_id=p["nba_id"])
                for p in (*state.roster, *sample.DATA["free_agents"])}
     *shared, mine = projections_of(plan, days, players, adds_left=budget.adds, rehold_after=rehold, now=now)
-    return StreamLanePlanResp(
-        status=ApiStatus.SUCCESS, message=f"Projected gain {mine.gain:+.1f} with {mine.adds} add(s)",
-        data=StreamLanePlan(
-            holder=players[holder], start_period=days[0].period, end_period=days[-1].period,
-            end_date=days[-1].nba_date, first_decision_at=max(sample.window_for(first).not_before_at, now),
-            projection=mine, others=[StreamLanePlanOther(lane_id=o.id, holder=o.holder, projection=p)
-                                     for o, p in zip(together, shared)]))
+    return _planned(players[holder], days, max(sample.window_for(first).not_before_at, now), mine,
+                    [StreamLanePlanOther(lane_id=o.id, holder=o.holder, projection=p) for o, p in zip(together, shared)])
 
 
 async def terminal(what: SampleRead, ask: SampleReadReq) -> SampleReadResp:

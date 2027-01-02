@@ -5,14 +5,15 @@ baseball's a Wednesday on which two pairs of teams play twice.
 
 They are weeks to look at. Nothing is sent to these leagues yet (services/leagues/providers/capabilities.py),
 so the demo sends nothing either, and what a send would change isn't kept: these are the facts a real
-team's week is read into (services/desks/team_week.py), and no more. The games are the season's own, every
-line and price is made up (`football.json`, `baseball.json`), and the points are ESPN's standard scoring of the lines.
+team's week is read into (services/desks/team_week.py), and for baseball who is left in the league, whom a
+move can be staged with. The games are the season's own, every line and price is made up (`football.json`,
+`baseball.json`), and the points are ESPN's standard scoring of the lines.
 
 A file's `slate` has the games of each lineup day by the date they are on, which in football isn't the day's own.
 One of today's says how it stands: nothing before it starts, "final", "on", or its period and clock. A player's
 `lines` are by lineup day, `avg` is what he is worth in a game of his team, and for a starting pitcher `start` is
-what a start of his is, and `starts` the chance of one on each day he may make it. `limit` is the most of a stat the
-league counts for a side.
+what a start of his is, and `starts` the chance of one on each day he may make it. One who comes in `often` enough
+pitches in that share of his team's games. `limit` is the most of a stat the league counts for a side.
 """
 from __future__ import annotations
 
@@ -29,6 +30,7 @@ from cv_core.nba_calendar import EASTERN
 from schemas.common import FantasyProvider
 from schemas.lineup_editor import LineupLimit, LineupPlayer, LineupState
 from schemas.matchup import MatchupLimit, StatUse
+from schemas.streamer import StreamerPlayerResp
 from services.leagues.lineup_planner import OUT_STATUSES
 from services.leagues.lineup_read_service import slot_rows
 from services.leagues.matchup_days import game_date, game_words, index_games
@@ -80,6 +82,10 @@ class SampleLeague:
                 for status, period, clock in [self._stands(day, said[0] if said else None)]])
         return out
 
+    def first_start(self, day: date) -> Optional[time]:
+        """When the first game of a lineup day of the week starts, Eastern."""
+        return min((g.start_time_et for g in self.games[self.days.index(day)] if g.start_time_et), default=None)
+
     def _when(self, p: Player, day: int) -> dict[str, Any]:
         """Whom he plays, and when: nothing on a day off."""
         of_team = index_games(self.games[day])[1]
@@ -123,11 +129,63 @@ class SampleLeague:
             chance = self._start(p, day)
             return [{"kind": kinds.index("pitcher"), "value": p["start"], "chance": chance, "starts": chance}]
         first = next(slot.player for slot in self.sport.slots if slot.id == self._eligible(p)[0])
-        return [{"kind": kinds.index(first or ""), "value": p["avg"], "chance": games, "starts": 0.0}]
+        often = p.get("often", 1)
+        return [{"kind": kinds.index(first or ""), "value": round(p["avg"] / often, 2), "chance": games * often, "starts": 0.0}]
 
     def _eligible(self, p: Player) -> list[int]:
         names = [name for position in p.get("fits", [p["position"]]) for name in self.data["fits"][position]]
         return [*(self.sport.slot_ids[name] for name in dict.fromkeys(names)), self.sport.bench_slot_id, self.sport.ir_slot_id]
+
+    def nights(self, first: int) -> tuple[dict[int, tuple[Optional[float], ...]], dict[int, tuple[Optional[features.NightAs], ...]]]:
+        """What each of the days from `first` on is worth for everyone on the roster and everyone left, and what he is
+        on it, as `stream_lane_service.lane_nights` has a real team's."""
+        coming = range(first, len(self.days))
+
+        def turn(p: Player, day: int) -> Optional[features.NightAs]:
+            held = next((h for h in self._holds(p, day) if h.get("chance")), None)
+            return None if held is None else {"kind": held.get("kind", 0), "starts": held.get("starts", 0.0)}
+
+        known = {p["id"]: p for p in (*self.data["roster"], *self.data["free_agents"])}
+        return ({id: tuple(self._worth(p, day) for day in coming) for id, p in known.items()},
+                {id: tuple(turn(p, day) for day in coming) for id, p in known.items()})
+
+    # ---- who is left ---------------------------------------------------------------------------
+
+    @cached_property
+    def held(self) -> dict[int, dict[str, Any]]:
+        """Everyone the league has left by his id, as the market's search gives him, and what each of his days holds:
+        the features service asks its own model that of a real team's free agents, and it knows these at today's."""
+        out = {}
+        for p in self.data.get("free_agents", ()):
+            days = [d for d in range(self.today, len(self.days)) if self.plays(p, d)]
+            live = [self._worth(p, d) or 0.0 for d in days]
+            out[p["id"]] = {
+                **StreamerPlayerResp(
+                    player_id=p["id"], nba_player_id=p["id"], name=p["name"], team=p["team"],
+                    valid_positions=[self.sport.slot_names[s] for s in self._eligible(p) if s in self.sport.active_slot_ids],
+                    avg_points_season=p["avg"], games_remaining=len(days), has_b2b=False, b2b_game_count=0, game_days=days,
+                    live_week=round(sum(live), 2), live_values=live, streamer_score=round(sum(live), 2),
+                    injured="injury" in p, injury_status=p.get("injury"),
+                    acquisition_status="waivers" if "waivers_until" in p else "free_agent",
+                    waivers_until=p.get("waivers_until")).model_dump(mode="json"),
+                "holds": [self._holds(p, d) for d in days]}
+        return out
+
+    def free_agents(self, day: Optional[int] = None) -> list[dict[str, Any]]:
+        """Everyone left, or those expected to play on `day`, best first."""
+        if day is None:
+            return sorted(self.held.values(), key=lambda f: -f["streamer_score"])
+        on = ((f, dict(zip(f["game_days"], f["live_values"])).get(day)) for f in self.held.values())
+        return sorted(({**f, "live_day": worth} for f, worth in on if worth), key=lambda f: -f["live_day"])
+
+    def schedules(self) -> dict[str, list[features.TeamGame]]:
+        """Each team's games of the week, as `week_desk` reads them."""
+        out: dict[str, list[features.TeamGame]] = {}
+        for g in (g for games in self.games for g in games):
+            for team, opponent in ((g.home_team_id, g.away_team_id), (g.away_team_id, g.home_team_id)):
+                out.setdefault(team, []).append({"date": g.game_date.isoformat(), "home": team == g.home_team_id,
+                                                 "status": g.status, "opponent": opponent})
+        return out
 
     def _who(self, p: Player) -> dict[str, Any]:
         return {"player_id": p["id"], "nba_player_id": p["id"], "name": p["name"], "team": p["team"],

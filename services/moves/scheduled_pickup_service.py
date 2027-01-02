@@ -118,6 +118,7 @@ from services.moves.move_door import (
 from services.leagues.providers import get_provider_adapter, unavailable_message
 from services.leagues.providers.identity import nba_ids_by_espn_id
 from services.moves.roster_transaction_service import RosterTransactionInvalid, RosterTransactionService
+from services.sports import BASKETBALL, SportFacts
 from cv_core.espn_vocab import POSITION_MAP
 
 log = get_logger("scheduled_pickup")
@@ -483,9 +484,8 @@ def _cancel_pickup(team_id: int, pickup_id: int, now: datetime):
     return (IN_PROGRESS if row.status == PENDING else row.status), row
 
 
-def _window_for(nba_date: date) -> AttemptWindow:
-    from cv_core.db.models.nba.games import Game
-    return attempt_window(nba_date, first_tip=Game.get_earliest_game_time_on_date)
+def _window_for(nba_date: date, facts: SportFacts = BASKETBALL) -> AttemptWindow:
+    return attempt_window(nba_date, first_tip=facts.first_start)
 
 
 def _lane_holders(team_id: int) -> set[int]:

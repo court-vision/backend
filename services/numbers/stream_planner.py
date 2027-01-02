@@ -24,11 +24,12 @@ EPS = 1e-9
 @dataclass(frozen=True)
 class DayPlayer:
     """A player in one day's lineup: their projected value if they play that day (0 with no game,
-    or out), and the active slots they may fill."""
+    or out), and the active slots they may fill. `starts`: the chance that a pitcher starts that day."""
 
     player_id: int
     value: float
     eligible: frozenset[int]
+    starts: float = 0.0
 
 
 def best_lineup(players: Sequence[DayPlayer], slot_counts: Mapping[int, int],

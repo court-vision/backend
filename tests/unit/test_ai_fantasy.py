@@ -35,7 +35,8 @@ from services.leagues.espn_service import PoolEntry
 from services.scoring.player_value_service import PlayerValueService
 from services.scoring.resolver import resolve_scoring
 from services.moves.steering import LaneSteer
-from services.moves.stream_lane_service import LaneDay, PendingPickup, PoolPlayer, StreamLaneService, active_slots, pool_night
+from services.moves.stream_lane_service import LaneDay, PendingPickup, PoolPlayer, StreamLaneService, pool_night
+from services.sports import BASKETBALL
 from tests import features_standin
 from tests.unit.test_stream_lane_service import fake_plan
 
@@ -541,7 +542,7 @@ DAYS = {28: lane_day(0, "MIA", "DEN"), 29: lane_day(1, "LAL"), 30: lane_day(2, "
 
 
 def fa(pid, nba_team, *, value, positions=("PG", "G"), pos=1):
-    return PoolPlayer(pid, f"FA {pid}", nba_team, active_slots([*positions, "UT1"]), value, pos, None)
+    return PoolPlayer(pid, f"FA {pid}", nba_team, BASKETBALL.start_slots([*positions, "UT1"]), value, pos, None)
 
 
 @pytest.fixture
@@ -891,7 +892,7 @@ def test_the_pool_is_capped_to_the_best_under_the_value_plus_the_named(lanes, mo
 def test_a_priced_pool_is_cut_on_the_best_night_ahead_not_on_the_average(lanes, monkeypatch):
     """A backup who starts tomorrow has a low average and a high price that night. Cut on the
     average he never reaches the prices; cut on the nights he is the first the planner sees."""
-    slots = active_slots(["PG", "G", "UT1"])
+    slots = BASKETBALL.start_slots(["PG", "G", "UT1"])
     starter = fa(300, "LAL", value=5.0)                                              # 5 a game, 250 tomorrow
     idle = fa(301, "NYK", value=500.0)                                               # no game left to play
     waived = PoolPlayer(302, "FA 302", "LAL", slots, 5.0, 1, date(2026, 11, 18))     # his big night is before his waivers clear

@@ -61,5 +61,25 @@
     {"id": 35013, "name": "Jake Bauers", "team": "MIL", "position": "1B", "fits": ["1B", "OF"], "slot": 16, "avg": 2.4, "lines": {"0": {"g": 1, "pa": 4, "ab": 4, "h": 1, "2b": 1, "tb": 2, "sb": 1}, "1": {"g": 1, "pa": 4, "ab": 4}, "2": {"g": 1, "pa": 3, "ab": 3, "so": 1}}},
     {"id": 4308037, "name": "Cade Cavalli", "team": "WSH", "position": "SP", "slot": 16, "avg": 2.5, "start": 12.9, "starts": {"1": 1, "6": 0.48}, "lines": {"1": {"p_g": 1, "gs": 1, "outs": 20, "tbf": 26, "p_h": 4, "p_bb": 2, "er": 2, "k": 10, "qs": 1}}},
     {"id": 32796, "name": "Jacob deGrom", "team": "TEX", "position": "SP", "slot": 16, "avg": 2.3, "start": 11.9, "starts": {"3": 0.96}, "lines": {}}
+  ],
+  "free_agents": [
+    {"id": 4345076, "name": "Gavin Williams", "team": "CLE", "position": "SP", "avg": 2.6, "start": 13.6, "starts": {"3": 0.97}},
+    {"id": 32640, "name": "Michael Wacha", "team": "KC", "position": "SP", "avg": 2.2, "start": 11.4, "starts": {"3": 0.95}},
+    {"id": 42433, "name": "Nick Lodolo", "team": "CIN", "position": "SP", "avg": 2.5, "start": 13.1, "starts": {"4": 0.92}},
+    {"id": 39639, "name": "Shane Baz", "team": "BAL", "position": "SP", "avg": 2.4, "start": 12.3, "starts": {"4": 0.9}},
+    {"id": 4619898, "name": "Parker Messick", "team": "CLE", "position": "SP", "avg": 2.4, "start": 12.7, "starts": {"5": 0.68, "6": 0.17}},
+    {"id": 4414528, "name": "Andrew Abbott", "team": "CIN", "position": "SP", "avg": 2.3, "start": 12.0, "starts": {"5": 0.64, "6": 0.2}},
+    {"id": 4721302, "name": "Brandon Pfaadt", "team": "ARI", "position": "SP", "avg": 2.1, "start": 10.9, "starts": {"6": 0.55}, "waivers_until": "2026-07-24"},
+    {"id": 39640, "name": "Trevor Rogers", "team": "BAL", "position": "SP", "avg": 2.5, "start": 12.8, "starts": {"2": 0.98}},
+    {"id": 33841, "name": "Jeff Hoffman", "team": "TOR", "position": "RP", "avg": 2.2, "often": 0.45},
+    {"id": 36161, "name": "Phil Maton", "team": "CHC", "position": "RP", "avg": 1.8, "often": 0.45},
+    {"id": 5149072, "name": "Kevin McGonigle", "team": "DET", "position": "SS", "fits": ["SS", "3B"], "avg": 2.7},
+    {"id": 4345070, "name": "Alec Burleson", "team": "STL", "position": "OF", "fits": ["1B", "OF"], "avg": 2.5},
+    {"id": 41326, "name": "Xavier Edwards", "team": "MIA", "position": "SS", "fits": ["2B", "SS"], "avg": 2.4, "injury": "DAY_TO_DAY"},
+    {"id": 4684778, "name": "Jordan Walker", "team": "STL", "position": "OF", "avg": 2.4},
+    {"id": 4739755, "name": "Nolan Schanuel", "team": "LAA", "position": "1B", "avg": 2.3},
+    {"id": 4905919, "name": "Ezequiel Tovar", "team": "COL", "position": "SS", "avg": 2.3},
+    {"id": 5134621, "name": "Jung Hoo Lee", "team": "SF", "position": "OF", "avg": 2.2},
+    {"id": 5012120, "name": "Carlos Narvaez", "team": "BOS", "position": "C", "avg": 2.0}
   ]
 }

@@ -18,7 +18,6 @@ from services.moves.stream_lane_service import (
     LaneDay,
     PendingPickup,
     PoolPlayer,
-    active_slots,
     compare_to_projection,
     first_open_period,
     lane_budget,
@@ -26,6 +25,7 @@ from services.moves.stream_lane_service import (
     projections_of,
     rehold_after_for,
 )
+from services.sports import BASKETBALL
 
 PG, SG, SF, PF, C, G, F, UT, BE, IR = 0, 1, 2, 3, 4, 5, 6, 11, 12, 13
 D0 = date(2026, 11, 16)                    # a Monday; ESPN day 28
@@ -108,9 +108,9 @@ def test_no_limits_mean_no_budget():
 
 @pytest.mark.unit
 def test_combo_slots_follow_from_base_positions():
-    assert active_slots(["PG", "G", "UT1", "UT2"]) == {PG, G, 8, UT}           # G/F
-    assert active_slots(["SF", "PF", "F"]) == {SF, PF, F, 7, 8, 9, 10, UT}    # SG/SF, G/F, PF/C, F/C
-    assert active_slots(["C"]) == {C, 9, 10, UT}
+    assert BASKETBALL.start_slots(["PG", "G", "UT1", "UT2"]) == {PG, G, 8, UT}           # G/F
+    assert BASKETBALL.start_slots(["SF", "PF", "F"]) == {SF, PF, F, 7, 8, 9, 10, UT}    # SG/SF, G/F, PF/C, F/C
+    assert BASKETBALL.start_slots(["C"]) == {C, 9, 10, UT}
 
 
 # ---- the plan ------------------------------------------------------------------------------
@@ -139,7 +139,7 @@ DAYS = [day(0, "MIA", "DEN"), day(1, "LAL"), day(2, "MIA", "LAL")]
 
 
 def fa(pid, team, *, value=22.0, positions=("SF", "F"), pos=3, available_on=None):
-    return PoolPlayer(pid, f"FA {pid}", team, active_slots([*positions, "UT1"]), value, pos, available_on)
+    return PoolPlayer(pid, f"FA {pid}", team, BASKETBALL.start_slots([*positions, "UT1"]), value, pos, available_on)
 
 
 def problem(pool, *, pending_=(), adds=None, limits=None, rehold=2, day_limits=(None, None, None), roster=ROSTER,
@@ -222,7 +222,7 @@ def test_the_lanes_day_values_are_each_players_expected_points_on_each_plan_day(
         return fn(*args, **kwargs)
 
     monkeypatch.setattr(lanes, "run_db", direct)
-    monkeypatch.setattr(lanes, "nba_ids_by_espn_id", lambda ids: {HOLDER: 501, 10: 510, 11: 520})
+    monkeypatch.setattr(BASKETBALL, "player_ids", lambda ids: {HOLDER: 501, 10: 510, 11: 520})
     monkeypatch.setattr(stream_rank, "player_prices", player_prices)
 
     found = asyncio.run(lanes.lane_day_values(None, [HOLDER, 10, 11, 77], [d0, d1, d2], context={"team_id": 21}))

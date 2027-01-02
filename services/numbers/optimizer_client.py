@@ -35,6 +35,7 @@ from metrics_client import in_a_row, metric, often, over
 from typestry import Route, features
 
 from cv_core.errors import ServiceUnavailableError
+from cv_core.sports import SportKey
 from core.http_phases import sync_phase_hooks
 from cv_core.logging import get_logger
 from core.request_timing import SERVICE_MS_ATTR
@@ -95,7 +96,7 @@ def enabled() -> bool:
 
 
 def _streamer(s: msp.Streamer) -> features.PlanStreamer:
-    return {
+    sent: features.PlanStreamer = {
         "player_id": int(s.player_id),
         "values": [float(v) for v in s.values],
         "eligible": sorted(int(x) for x in s.eligible),
@@ -104,19 +105,31 @@ def _streamer(s: msp.Streamer) -> features.PlanStreamer:
         "no_add": sorted(int(d) for d in s.no_add),
         "kept": sorted(int(d) for d in s.kept),
     }
+    if any(s.starts):
+        sent["starts"] = [float(c) for c in s.starts]
+    return sent
+
+
+def _rest_player(r: DayPlayer) -> features.RestPlayer:
+    sent: features.RestPlayer = {"player_id": int(r.player_id), "value": float(r.value),
+                                 "eligible": sorted(int(x) for x in r.eligible)}
+    if r.starts:
+        sent["starts"] = float(r.starts)
+    return sent
 
 
 def plan_request(holders: Sequence[msp.Streamer], candidates: Sequence[msp.Streamer],
                  rest_by_day: Sequence[Sequence[DayPlayer]], slot_counts: Mapping[int, int], *,
                  adds: Optional[int], day_limits: Optional[Sequence[Optional[int]]] = None,
                  rehold_after: int = 2, position_room: Optional[Mapping[int, Sequence[int]]] = None,
-                 time_limit: float = msp.TIME_LIMIT_S) -> features.PlanRequest:
+                 time_limit: float = msp.TIME_LIMIT_S, sport: SportKey = "nba",
+                 starts_left: Optional[float] = None) -> features.PlanRequest:
     """`answer_plan`'s arguments as the service takes them."""
-    return {
+    sent: features.PlanRequest = {
         "holders": [_streamer(h) for h in holders],
         "candidates": [_streamer(c) for c in candidates],
-        "rest_by_day": [[{"player_id": int(r.player_id), "value": float(r.value),
-                          "eligible": sorted(int(x) for x in r.eligible)} for r in day] for day in rest_by_day],
+        "rest_by_day": [[_rest_player(r) for r in day] for day in rest_by_day],
+        "sport": sport,
         "slot_counts": [(int(s), int(n or 0)) for s, n in slot_counts.items()],
         "adds": None if adds is None else int(adds),
         "day_limits": None if day_limits is None else [None if d is None else int(d) for d in day_limits],
@@ -125,6 +138,9 @@ def plan_request(holders: Sequence[msp.Streamer], candidates: Sequence[msp.Strea
         [(int(pos), [int(r) for r in days]) for pos, days in position_room.items()],
         "time_limit": float(time_limit),
     }
+    if starts_left is not None:
+        sent["starts_left"] = float(starts_left)
+    return sent
 
 
 def plan_of(plan: features.StreamPlan) -> msp.MultiStreamPlan:
@@ -244,9 +260,10 @@ def answer_plan(holders: Sequence[msp.Streamer], candidates: Sequence[msp.Stream
                 rest_by_day: Sequence[Sequence[DayPlayer]], slot_counts: Mapping[int, int], *,
                 adds: Optional[int], day_limits: Optional[Sequence[Optional[int]]] = None,
                 rehold_after: int = 2, position_room: Optional[Mapping[int, Sequence[int]]] = None,
-                time_limit: float = msp.TIME_LIMIT_S, context: Optional[Mapping[str, Any]] = None
-                ) -> msp.MultiStreamPlan:
-    """The stream planner's plan, from the service. Raises `unavailable()` when the service isn't
+                time_limit: float = msp.TIME_LIMIT_S, sport: SportKey = "nba", starts_left: Optional[float] = None,
+                context: Optional[Mapping[str, Any]] = None) -> msp.MultiStreamPlan:
+    """The stream planner's plan, from the service, for a lineup of `sport`'s slots. `starts_left`: the starts
+    the league's limit still has room for. Raises `unavailable()` when the service isn't
     set up or the call fails (logged and recorded with `context`, e.g. which caller). Blocks on the
     network: call it off the event loop, and off the CPU pool (`asyncio.to_thread`), so a slow
     service holds no CPU slot."""
@@ -256,7 +273,8 @@ def answer_plan(holders: Sequence[msp.Streamer], candidates: Sequence[msp.Stream
     started = time.perf_counter()
     try:
         body = plan_request(holders, candidates, rest_by_day, slot_counts, adds=adds, day_limits=day_limits,
-                            rehold_after=rehold_after, position_room=position_room, time_limit=time_limit)
+                            rehold_after=rehold_after, position_room=position_room, time_limit=time_limit,
+                            sport=sport, starts_left=starts_left)
         answer = post(features.STREAM_PLAN, body, httpx.Timeout(time_limit + PLAN_MARGIN_S, connect=0.5))
         rust_ms = since(started)
         plan = plan_of(answer)
