@@ -119,7 +119,6 @@ from services.moves.next_day import day_label
 from services.moves.roster_protection import RosterProtectionService
 from services.moves.roster_transaction_service import RosterTransactionService
 from services.moves.scheduled_pickup_service import ScheduledPickupService
-from services.scoring.resolver import resolve_scoring
 from services.sports import SportFacts, facts_for, facts_of
 from services.moves.stream_lane_service import StreamLaneService
 from services.numbers.streamer_service import StreamerService
@@ -371,20 +370,6 @@ def ahead_facts(*, now: datetime, protected: Collection[int]) -> features.DeskFa
             "protected": sorted(protected)}
 
 
-def scoring_facts(team: OwnedTeamContext) -> features.DeskFacts:
-    """What of the league's scoring the service prices with: a category league's categories, each rate with its makes
-    and attempts, from which it works out what each day and the week come to stat by stat; and, in a sport whose
-    players take turns, a points league's weights, for what each day holds for each player. Nothing for the others:
-    their boards say what a game of a player's is worth."""
-    scoring = resolve_scoring(team.league)
-    if scoring.is_categories:
-        return {"categories": fantasy_client.categories_of(scoring)}
-    if not scoring.sport.player_kinds:
-        return {}
-    paid = fantasy_client.scoring_body(scoring)
-    return {"weights": paid["weights"], "position_weights": paid.get("position_weights") or {}}
-
-
 async def _facts(team: OwnedTeamContext, week: Week, ask: WeekDeskBase,
                  pool: Sequence[Mapping[str, Any]] = ()) -> features.DeskFacts:
     """`pool`: the market's free agents, whose schedules are read with those of the ones named."""
@@ -397,9 +382,9 @@ async def _facts(team: OwnedTeamContext, week: Week, ask: WeekDeskBase,
     lanes, pickups, protected, schedules = await asyncio.gather(
         StreamLaneService.list_for_team(team), ScheduledPickupService.list_for_team(team),
         roster_protection.ids(team.team_id), games())
-    return desk_facts(week, ask, now=datetime.now(EASTERN), lanes=lanes.data.open if lanes.data else [],
-                      pickups=pickups.data.pending if pickups.data else [],
-                      protected=protected, schedules=schedules)
+    return {**desk_facts(week, ask, now=datetime.now(EASTERN), lanes=lanes.data.open if lanes.data else [],
+                         pickups=pickups.data.pending if pickups.data else [],
+                         protected=protected, schedules=schedules), **team_week.scoring_of(team)}
 
 
 # ------------------------------- the asks ------------------------------- #
@@ -486,12 +471,14 @@ async def desk(team: OwnedTeamContext, ask: WeekDeskReq) -> WeekDeskResp:
         week, today, plan_error = await _today_plan(team, week)
     if isinstance(week, NoWeek):
         return WeekDeskResp(status=week.status, message=week.message, data=None)
+    facts: features.DeskFacts
     if period is not None and not ahead:
         facts = FINISHED
+    elif ahead:
+        facts = {**ahead_facts(now=datetime.now(EASTERN), protected=await roster_protection.ids(team.team_id)),
+                 **team_week.scoring_of(team)}
     else:
-        facts = (ahead_facts(now=datetime.now(EASTERN), protected=await roster_protection.ids(team.team_id)) if ahead
-                 else await _facts(team, week, ask))
-        facts.update(scoring_facts(team))
+        facts = await _facts(team, week, ask)
     return WeekDeskResp(status=ApiStatus.SUCCESS, message="Week fetched",
                         data=await draw(week, facts, ask, act_of(ask, today), {"team_id": team.team_id}, plan_error))
 
@@ -601,8 +588,6 @@ async def market(team: OwnedTeamContext, ask: WeekDeskMarketReq) -> WeekDeskMark
     found = await with_pool(team, "kept", ask, ask.day)
     if isinstance(found, NoWeek):
         return WeekDeskMarketResp(status=found.status, message=found.message, data=None)
-    if resolve_scoring(team.league).sport.player_kinds:     # he is worth on each day what the desk says
-        found.facts.update(scoring_facts(team))
     return WeekDeskMarketResp(status=ApiStatus.SUCCESS, message=f"{len(found.pool['rows'])} free agents",
                               data=await weigh(found.week, found.facts, found.pool, ask, {"team_id": team.team_id}))
 

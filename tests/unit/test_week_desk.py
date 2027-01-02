@@ -430,7 +430,7 @@ def test_a_finished_week_is_its_stored_lineups_alone(desk):
 def test_a_later_week_has_its_boards_and_nothing_made_from_today(desk):
     r = desk.ask(period=11, act={"do": "autoslot", "days": [0, 1]})
     path, sent = desk.sent[0]
-    assert set(sent["desk"]) == {"now", "protected", "moves"} and sent["desk"]["protected"] == [WEMBY]
+    assert set(sent["desk"]) == {"now", "protected", "moves", "weights", "position_weights"} and sent["desk"]["protected"] == [WEMBY]
     assert sent["week"]["today_day"] is None and sent["act"] == {"do": "autoslot", "days": [0, 1], "today": None}
     assert r.data.period == 11 and r.data.today_day is None and r.data.periods == [66, 67]
     assert len(r.data.boards) == 2 and not r.data.playing and r.data.live_age_ms is None
@@ -451,21 +451,25 @@ def test_a_category_league_s_desk_goes_with_its_categories(desk):
             {"key": "tov", "higher_is_better": False, "numerator": None, "denominator": None}]
 
 
-def test_a_league_of_hitters_and_pitchers_goes_with_what_it_pays(desk):
-    """Each day is priced for each of them, whom no board says the turn of. Basketball's boards say what it takes."""
-    of = lambda sport, weights: dataclasses.replace(TEAM, league=SimpleNamespace(
+def pays(sport, weights):
+    """The team in a points league that pays this."""
+    return dataclasses.replace(TEAM, league=SimpleNamespace(
         provider="yahoo", sport=sport, scoring_type="points", category_win_mode=None, categories=[], point_weights=weights,
         position_weights={"SP": {"qs": 2.0}} if sport == "mlb" else {}, settings_synced_at=datetime(2027, 3, 1)))
+
+
+def test_a_points_league_goes_with_what_it_pays(desk):
+    """Each game to come is priced by it: what he scores if he plays, and the chance that he does."""
     for period in (None, 11):
-        desk.ask(team=of("mlb", {"k": 1.0, "er": -2.0, "sv": 0}), period=period)
+        desk.ask(team=pays("nba", {"pts": 1.0, "tov": -2.0}), period=period)
+        sent = desk.sent[-1][1]["desk"]
+        assert (sent["weights"], sent["position_weights"]) == ({"pts": 1.0, "tov": -2.0}, {})
+        desk.ask(team=pays("mlb", {"k": 1.0, "er": -2.0, "sv": 0}), period=period)
         sent = desk.sent[-1][1]["desk"]
         assert (sent["weights"], sent["position_weights"]) == ({"k": 1.0, "er": -2.0}, {"SP": {"qs": 2.0}})
     # and the market weighs a free agent by the same days
-    desk.search(team=of("mlb", {"k": 1.0}))
+    desk.search(team=pays("mlb", {"k": 1.0}))
     assert desk.sent[-1][1]["desk"]["weights"] == {"k": 1.0}
-    for asked in (desk.ask, desk.search):
-        asked(team=of("nba", {"pts": 1.0}))
-        assert not {"weights", "position_weights", "categories"} & set(desk.sent[-1][1]["desk"])
 
 
 def test_a_press_on_a_later_week_is_worked_out_on_the_one_kept(desk):
@@ -505,7 +509,7 @@ def test_a_week_that_has_come_is_a_later_one_until_espn_turns_to_it(desk, refuse
     desk.state.past = refused
     r = desk.ask(period=9)
     assert desk.asked["ahead"] == [9] and r.data.today_day is None and len(r.data.boards) == 2
-    assert set(desk.sent[0][1]["desk"]) == {"now", "protected", "moves"}
+    assert set(desk.sent[0][1]["desk"]) == {"now", "protected", "moves", "weights", "position_weights"}
     # once ESPN is in it, what the stored weeks said stands
     desk.state.ahead = BadRequestError("WEEK_NOT_AHEAD", "Week 9 isn't a later week of this league's season")
     with pytest.raises(type(refused)) as said:
