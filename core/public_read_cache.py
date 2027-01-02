@@ -44,8 +44,9 @@ first night of such games). The live rankings (2026-11) are sized from their
 shapes, not yet measured: the board is one body of about 520 players at
 roughly 0.4 KB each, some 200 KB, and a player's history about 0.1 KB a stored
 day, so 17 KB by the end of a season. A game's plays are about 148 KB (620 of
-them; 2026-12-20's WAS game through the schema). The byte budgets below add up to
-48.7 MB, the most this module can ever hold however a caller varies the keys.
+them; 2026-12-20's WAS game through the schema). A team's lines grow with the season,
+to about 145 KB after 82 games (some 860 lines at 165 bytes). The byte budgets below add up to
+52.7 MB, the most this module can ever hold however a caller varies the keys.
 """
 
 from __future__ import annotations
@@ -82,6 +83,8 @@ PLAYERS_SEASON = _cache("players.season", DAILY_TTL_SECONDS, 4, 1 * MB)
 TEAM_SCHEDULE = _cache("teams.schedule", DAILY_TTL_SECONDS, 256, 4 * MB)
 TEAM_STATS = _cache("teams.stats", DAILY_TTL_SECONDS, 64, 256 * KB)
 TEAM_ROSTER = _cache("teams.roster", DAILY_TTL_SECONDS, 64, 1 * MB)
+# Every line of a team's players this season: all 30 teams fit until its last weeks.
+TEAM_LINES = _cache("teams.lines", DAILY_TTL_SECONDS, 64, 4 * MB)
 # All 30 teams' stats in one body: about 15 KB, one entry per season.
 TEAMS = _cache("teams.all", DAILY_TTL_SECONDS, 4, 128 * KB)
 
@@ -118,6 +121,7 @@ ALL_CACHES: tuple[ResponseCache, ...] = (
     TEAM_SCHEDULE,
     TEAM_STATS,
     TEAM_ROSTER,
+    TEAM_LINES,
     TEAMS,
     GAMES,
     GAMES_SETTLED,

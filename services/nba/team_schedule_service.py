@@ -111,6 +111,7 @@ class TeamScheduleService:
                         team_score=team_score,
                         opponent_score=opponent_score,
                         opponent_def_rating=def_rating_map.get(opponent),
+                        cup_final=g.season_type == "cup_final",
                     )
                 )
 

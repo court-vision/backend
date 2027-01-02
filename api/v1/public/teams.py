@@ -3,11 +3,13 @@ Public API routes for team information.
 """
 
 from fastapi import APIRouter, Request, Path, Query
+from schemas.player_lines import TeamLinesResp
 from schemas.teams import TeamScheduleResp, NBATeamsResp, NBATeamStatsResp, NBATeamRosterResp, NBATeamLiveGameResp
 from services.nba.team_schedule_service import TeamScheduleService
 from services.nba.nba_team_stats_service import NBATeamStatsService
 from services.nba.nba_team_roster_service import NBATeamRosterService
 from services.nba.nba_team_live_game_service import NBATeamLiveGameService
+from services.nba.team_lines_service import TeamLinesService
 from core import public_read_cache as caches
 from core.http_cache import serve_cached_envelope
 from cv_core.nba_calendar import nba_date_et
@@ -108,6 +110,29 @@ async def get_team_roster(
     return await serve_cached_envelope(
         request, caches.TEAM_ROSTER, caches.key(team_abbrev.upper()),
         lambda: NBATeamRosterService.get_team_roster(team_abbrev=team_abbrev),
+    )
+
+
+@router.get(
+    "/{team_abbrev}/lines",
+    response_model=TeamLinesResp,
+    summary="Get every player's games for a team this season",
+    description="Returns each player's box score line in each of the team's games this season, for averages over any days of it. A traded player has only the games he played for this team.",
+    responses={
+        200: {"description": "Lines retrieved successfully"},
+        404: {"description": "Team not found"},
+        429: {"description": "Rate limit exceeded"},
+    },
+)
+@limiter.limit(PUBLIC_RATE_LIMIT)
+async def get_team_lines(
+    request: Request,
+    team_abbrev: str = Path(..., description="Team abbreviation (e.g., LAL, BOS, GSW)"),
+) -> TeamLinesResp:
+    """Get every line of a team's players this season."""
+    return await serve_cached_envelope(
+        request, caches.TEAM_LINES, caches.key(team_abbrev.upper()),
+        lambda: TeamLinesService.of_team(team_abbrev),
     )
 
 

@@ -26,7 +26,7 @@ from schemas.games import GameDetailResp, GamePlaysResp, GamesOnDateResp
 from schemas.live_rankings import LivePlayerRankResp, LiveRankingsResp
 from schemas.market import PlayerProjectionResp
 from schemas.player import PlayerOwnershipResp, PlayerPercentilesResp, PlayerStatsResp, PlayerStatusResp
-from schemas.player_lines import SeasonPlayersResp
+from schemas.player_lines import SeasonPlayersResp, TeamLinesResp
 from schemas.player_profiles import PlayerProfileResp
 from schemas.player_trends import PlayerTrendsResp
 from schemas.teams import NBATeamLiveGameResp, NBATeamRosterResp, NBATeamsResp, NBATeamStatsResp, TeamScheduleResp
@@ -116,6 +116,13 @@ SEASON_PLAYERS = SeasonPlayersResp.model_validate({
         {"nba_player_id": 203999, "name": "Nikola Jokić", "team": "DEN", "position": "C", "gp": 60, "fpts": 62.0, "min": 34.8,
          "pts": 29.6, "reb": 12.7, "ast": 10.2, "stl": 1.4, "blk": 0.7, "tov": 3.1, "fg3m": 1.8, "fg_pct": 58.3, "ft_pct": 82.0,
          "injury_status": "Questionable", "expected_return": "2026-03-06"}]},
+})
+TEAM_LINES = TeamLinesResp.model_validate({
+    "status": "success", "message": "1 player(s)",
+    "data": {"team": "DEN", "season": "2025-26", "players": [
+        {"nba_player_id": 203999, "name": "Nikola Jokić", "position": "C", "games": [
+            {"date": "2025-10-23", "fpts": 70, "pts": 31, "reb": 14, "ast": 11, "stl": 2, "blk": 1, "tov": 4, "min": 37, "fgm": 12, "fga": 19,
+             "fg3m": 2, "ftm": 5, "fta": 6}]}]},
 })
 ROSTER = NBATeamRosterResp.model_validate({
     "status": "success", "message": "Roster for Denver Nuggets",
@@ -217,6 +224,7 @@ ROUTES = [
     ("/v1/teams/DEN/schedule?limit=82", "nba.team_schedule_service", "TeamScheduleService", "get_team_schedule", SCHEDULE, "TEAM_SCHEDULE"),
     ("/v1/teams/DEN/stats", "nba.nba_team_stats_service", "NBATeamStatsService", "get_team_stats", TEAM_STATS, "TEAM_STATS"),
     ("/v1/teams/DEN/roster", "nba.nba_team_roster_service", "NBATeamRosterService", "get_team_roster", ROSTER, "TEAM_ROSTER"),
+    ("/v1/teams/DEN/lines", "nba.team_lines_service", "TeamLinesService", "of_team", TEAM_LINES, "TEAM_LINES"),
     ("/v1/games/2026-03-04", "nba.games_service", "GamesService", "get_games_on_date", GAMES, "GAMES_SETTLED"),
     ("/v1/games/2026-03-02/0022500900", "nba.game_detail_service", "GameDetailService", "get_game", GAME_DETAIL, "GAME_DETAIL_SETTLED"),
     ("/v1/games/2026-03-02/0022500900/plays", "nba.game_plays_service", "GamePlaysService", "get_plays", GAME_PLAYS, "GAME_PLAYS_SETTLED"),
