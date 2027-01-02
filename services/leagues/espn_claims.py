@@ -8,10 +8,9 @@ Seen on ESPN on 2027-01-02, with claims of our own:
     3 AM ET of the day his waivers end; the run itself came between 3:10 and 4:30 in the leagues we have seen). The field
     isn't there at all for a team with nothing to say, which reads as nothing pending.
   * How one ended is in the league's list of transactions, `mTransactions2` (services/leagues/espn_transactions.py), as a
-    WAIVER row of its own that names the claim (`relatedTransactionId`), under the day ESPN ran it: `executionType`
-    PROCESS with the status EXECUTED, or FAILED_ and why; or CANCEL. The claim's own row goes on saying PENDING there
-    whatever became of it, so that row says nothing. Asked for a day that has no rows, ESPN answers with today's, so what
-    counts is the claim's id and never the day.
+    WAIVER row of its own that names the claim, under the day ESPN ran it: its status is EXECUTED, FAILED_ and why, or
+    CANCELED. The claim's own row goes on saying PENDING there whatever became of it, so that row says nothing. Asked for a
+    day that has no rows, ESPN answers with today's, so what counts is the claim's id and never the day.
 
 A claim is its manager's alone. So it is read for the one team, and never goes in the league's shared copy
 (services/leagues/league_reader.py) or to anybody else.
