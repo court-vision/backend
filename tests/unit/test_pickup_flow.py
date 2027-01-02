@@ -15,7 +15,7 @@ from pydantic import SecretStr
 
 from cv_core.flows import signature
 from schemas.flows import (
-    ASK_LOOK, PICKUP_CALL_OFF, PICKUP_CANCEL, PICKUP_SCHEDULE, PICKUP_TAKE, CallOffPickup, CancelPickup, Look, PickupAnswer,
+    ASK_LOOK, PICKUP_CALL_OFF, PICKUP_TAKE, CallOffPickup, CancelPickup, Look, PickupAnswer,
     SchedulePickup, TakePickup,
 )
 from schemas.scheduled_pickup import PickupResult, ScheduledPickupPlayer
@@ -94,38 +94,6 @@ def restate(monkeypatch):
 
 
 @pytest.mark.unit
-def test_with_no_restate_a_step_runs_here_in_development_and_is_an_outage_anywhere_else(monkeypatch):
-    async def step():
-        return PickupAnswer(outcome="stored")
-    monkeypatch.setattr(flows_client.settings, "restate_ingress_url", None)
-    monkeypatch.setattr(flows_client.settings, "railway_environment_name", None)
-
-    def command():
-        return run(flows_client.run(PICKUP_SCHEDULE, 9, write_req(), idempotency_key="k", step=step))
-    assert command().outcome == "stored"
-    monkeypatch.setattr(flows_client.settings, "railway_environment_name", "production")
-    with pytest.raises(flows_client.FlowsUnavailable) as exc:
-        command()
-    assert not exc.value.maybe_taken
-
-
-@pytest.mark.unit
-@pytest.mark.parametrize("answers, maybe_taken", [
-    ([httpx.ConnectError("refused")] * 3, False),                              # it never left
-    ([httpx.ConnectError("refused"), httpx.ReadTimeout("no answer")], True),   # the second send did
-    ([httpx.ReadError("reset")] * 3, True),
-    ([(500, {"message": "gave up"})], True),
-    ([(404, {"message": "service 'Pickup' not found"})], False),               # no such handler: nothing ran
-    ([httpx.ReadError("reset"), (404, {"message": "not found"})], True),       # but the send before may have
-])
-def test_a_failed_call_says_whether_restate_may_have_it(restate, answers, maybe_taken):
-    restate.answers = answers
-    with pytest.raises(flows_client.FlowsUnavailable) as exc:
-        run(flows_client.call(PICKUP_SCHEDULE, 9, write_req(), idempotency_key="k"))
-    assert exc.value.maybe_taken is maybe_taken
-
-
-@pytest.mark.unit
 def test_a_send_is_signed_waits_for_nothing_and_never_raises(restate, monkeypatch):
     monkeypatch.setattr(flows_client.settings, "pipeline_api_token", SecretStr("test-token"))
     restate.answers = [(503, {"message": "starting"}), (202, {"invocationId": "inv_1", "status": "Accepted"})]
@@ -144,44 +112,10 @@ def test_a_send_is_signed_waits_for_nothing_and_never_raises(restate, monkeypatc
 
 
 @pytest.mark.unit
-def test_a_call_waits_for_the_answer_and_resends_with_the_same_key(restate):
-    restate.answers = [httpx.ConnectError("refused"), (503, {"message": "starting"}), (200, {"outcome": "stored"})]
-    got = run(flows_client.call(PICKUP_SCHEDULE, 9, write_req(), idempotency_key="pickup-9-schedule"))
-    assert got == PickupAnswer(outcome="stored")
-    assert [str(r.url) for r in restate.requests] == ["http://restate:8080/Pickup/9/schedule"] * 3
-    assert {r.headers["idempotency-key"] for r in restate.requests} == {"pickup-9-schedule"}
-
-
-@pytest.mark.unit
-def test_a_call_is_signed_as_the_flows_service_checks_it(restate, monkeypatch):
-    """The flows service runs only commands the backend signed (gofer's internal/flows/command.go,
-    whose test checks this same vector): the body goes as signed, compact JSON."""
-    monkeypatch.setattr(flows_client.settings, "pipeline_api_token", SecretStr("test-token"))
+def test_a_command_is_signed_as_the_flows_service_checks_it():
+    """The flows service runs only commands the backend signed: gofer's internal/flows/command.go checks this same vector."""
     assert signature("test-token", "Pickup", 9, "schedule", b'{"team_id":21}') == (
         "v1=03903f207ee5db7781af610ab5a164328a66a9777e9ab93fc6b4ed8c490729b7")
-    restate.answers = [(200, {"outcome": "stored"})]
-    run(flows_client.call(PICKUP_SCHEDULE, 9, write_req(add_name="Nikola Jokić"), idempotency_key="pickup-9-schedule"))
-    sent = restate.requests[0]
-    assert sent.headers["content-type"] == "application/json"
-    assert SchedulePickup.model_validate_json(sent.content) == write_req(add_name="Nikola Jokić")
-    assert sent.headers["x-cv-command"] == signature("test-token", "Pickup", 9, "schedule", sent.content)
-
-
-@pytest.mark.unit
-def test_a_flow_that_gave_up_is_503_and_not_sent_again(restate):
-    restate.answers = [(500, {"message": "write gave up after 3 attempts"})]
-    with pytest.raises(flows_client.FlowsUnavailable) as exc:
-        run(flows_client.call(PICKUP_SCHEDULE, 9, write_req(), idempotency_key="k"))
-    assert exc.value.status_code == 503 and exc.value.error_code == "FLOWS_UNAVAILABLE"
-    assert len(restate.requests) == 1
-
-
-@pytest.mark.unit
-def test_restate_out_of_reach_is_503_after_the_last_send(restate):
-    restate.answers = [httpx.ConnectError("refused")] * 3
-    with pytest.raises(flows_client.FlowsUnavailable):
-        run(flows_client.call(PICKUP_CANCEL, 9, CancelPickup(team_id=21), idempotency_key="k"))
-    assert len(restate.requests) == 3
 
 
 @pytest.fixture
@@ -198,70 +132,6 @@ def clock(monkeypatch):
 
 
 PAUSES = flows_client.PAUSES
-
-
-@pytest.mark.unit
-def test_a_command_sent_while_restate_restarts_waits_for_it(restate, clock, monkeypatch):
-    """Seen Dec 22: 5 seconds without a connection, then 2 of a server that isn't ready."""
-    monkeypatch.setattr(flows_client, "PAUSES", PAUSES)
-    began = clock.now
-
-    def answer(request):
-        restate.requests.append(request)
-        if clock.now < began + 5:
-            raise httpx.ConnectError("refused")
-        return httpx.Response(503 if clock.now < began + 7 else 200, json={"outcome": "stored"})
-    monkeypatch.setattr(flows_client, "_client", httpx.AsyncClient(transport=httpx.MockTransport(answer)))
-    got = run(flows_client.call(PICKUP_SCHEDULE, 9, write_req(), idempotency_key="k"))
-    assert got.outcome == "stored" and clock.now - began <= 10
-    # A later send is given only what is left of the command's time
-    allowed = [request.extensions["timeout"]["read"] for request in restate.requests]
-    assert allowed[0] == 15 and allowed[-1] == pytest.approx(15 - (clock.now - began))
-
-
-@pytest.mark.unit
-def test_nothing_is_sent_that_its_step_would_find_too_late(restate, clock, monkeypatch):
-    monkeypatch.setattr(flows_client, "PAUSES", (6, 6, 6))
-    restate.answers = [httpx.ConnectError("refused")] * 4
-    with pytest.raises(flows_client.FlowsUnavailable) as exc:
-        run(flows_client.call(PICKUP_SCHEDULE, 9, write_req(), idempotency_key="k"))
-    # Nor is a pause waited out for it: the web app stops waiting for us after the same 15 seconds
-    assert len(restate.requests) == 3 and clock.waited == [0.0, 6, 6]
-    assert exc.value.maybe_taken is False
-
-
-@pytest.mark.unit
-def test_connections_that_hang_dont_take_longer_than_the_command_has(restate, clock, monkeypatch):
-    monkeypatch.setattr(flows_client, "PAUSES", PAUSES)
-    began = clock.now
-
-    def answer(request):
-        restate.requests.append(request)
-        clock.now += request.extensions["timeout"]["connect"]
-        raise httpx.ConnectTimeout("no answer")
-    monkeypatch.setattr(flows_client, "_client", httpx.AsyncClient(transport=httpx.MockTransport(answer)))
-    with pytest.raises(flows_client.FlowsUnavailable):
-        run(flows_client.call(PICKUP_SCHEDULE, 9, write_req(), idempotency_key="k"))
-    assert len(restate.requests) == 4 and clock.now - began <= 15
-
-
-@pytest.mark.unit
-def test_a_call_that_timed_out_is_not_sent_again(restate):
-    restate.answers = [httpx.ReadTimeout("no answer")]
-    with pytest.raises(flows_client.FlowsUnavailable):
-        run(flows_client.call(PICKUP_SCHEDULE, 9, write_req(), idempotency_key="k"))
-    assert len(restate.requests) == 1   # Restate has it: the same key would only wait on it again
-
-
-@pytest.mark.unit
-@pytest.mark.parametrize("body", [b"", b"<html>proxy</html>", b"[1, 2]", b"{}", b'{"outcome": "a word of a later build"}'])
-def test_an_answer_that_is_not_the_commands_is_503(monkeypatch, body):
-    def handle(request):
-        return httpx.Response(200, content=body)
-    monkeypatch.setattr(flows_client.settings, "restate_ingress_url", "http://restate:8080")
-    monkeypatch.setattr(flows_client, "_client", httpx.AsyncClient(transport=httpx.MockTransport(handle)))
-    with pytest.raises(flows_client.FlowsUnavailable):
-        run(flows_client.call(PICKUP_SCHEDULE, 9, write_req(), idempotency_key="k"))
 
 
 # ---- handing a command over: Restate has it, so it will happen ----
@@ -336,6 +206,23 @@ def test_a_command_restate_did_not_take_is_an_error(restate, answers, maybe_take
         hand_over()
     assert exc.value.maybe_taken is maybe_taken and not restate.answers
     assert ("nothing was saved" in exc.value.message) is not maybe_taken
+
+
+@pytest.mark.unit
+def test_a_command_sent_while_restate_restarts_waits_for_it(restate, clock, monkeypatch):
+    """Seen Dec 22: 5 seconds without a connection, then 2 of a server that isn't ready."""
+    monkeypatch.setattr(flows_client, "PAUSES", PAUSES)
+    began = clock.now
+
+    def answer(request):
+        if request.method == "GET":
+            return httpx.Response(200, json={"outcome": "stored"})
+        if clock.now < began + 5:
+            raise httpx.ConnectError("refused")
+        status, body = (503, {"message": "starting"}) if clock.now < began + 7 else taken()
+        return httpx.Response(status, json=body)
+    monkeypatch.setattr(flows_client, "_client", httpx.AsyncClient(transport=httpx.MockTransport(answer)))
+    assert hand_over() == flows_client.HandedOver(PickupAnswer(outcome="stored")) and clock.now - began <= 10
 
 
 @pytest.mark.unit

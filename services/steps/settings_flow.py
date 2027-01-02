@@ -3,22 +3,25 @@ A user's settings as a step of a durable flow on Restate (Backboard row `restate
 object, keyed by the user, since the account's own settings reach every team of the user's.
 
     Account desk, AI desk    api/v1/internal/notifications.py, services/dime/checkins.py `set_autopilot`
-    backend  ->  Restate  Account/{user}/save    `put`
-    flows    ->  backend  /flows/accounts/{user}/save      `save_step`: the rows, in one transaction
+    backend  ->  Restate  Account/{user}/take    `put`: Restate has it, so it will be stored
+    flows    ->  backend  /flows/accounts/{user}/write     `write_step`: the rows, in one transaction
     flows:   Team/{team} has its time from the answer (`timed`)
 
 What is due on a team rests on settings: when its lineup alert goes and its daily actions run
 (services/moves/pre_game.py), and when Dime next checks in. So the save that changes one also has the team looked at, in
 one flow, and nothing has to watch the tables for it. The account's own settings reach every team of the user's.
 
-A save never fails because of the scheduler: when the flows don't answer, the step's write is made here (once
-a command that may still run can't any more, `good_until`), and the teams are told as well as can be. A word
-that is lost costs a day at most: the flows read every timer back from the rows each morning (services/steps/flow_timers.py).
+A save counts once Restate has it, and the Account object stores the user's saves in the order they came. A desk
+works out its next save from what it reads, so settings have to be in force when `put` returns: with no answer from the flow
+in time, the same step is run here, and the flow finds it done and has the teams looked at. Restate out of reach: nothing is saved.
 
-A save is stored once. Each leaves its answer in usr.settings_saves in the transaction that stores it, under
-the user and its `good_until`, a time taken to the microsecond for each request, so it says which save it is.
-One whose answer was lost, run again by the flows or written here, finds that answer and gives it: what was
-saved after it stays, and the times that follow are the ones it named.
+A save is stored once. Each leaves its answer in usr.settings_saves in the transaction that stores it, under the user and
+its `asked_at`, a time taken to the microsecond for each request, so it says which save it is. One that runs again
+finds that answer and gives it: what was saved after it stays, and the teams to look at are the ones it named. One that
+still isn't stored when its sender would have stored it here, while a later one is, stays out (`_left_behind`): the backend went down
+with it, say, and its user saw an error and saved again. Whoever still waits for it hears so.
+
+`save_step` takes a save as it was sent before, with a time it was good until. It goes with the command.
 
 The kinds and what `values` holds for each: `account` and `team`, the fields of the request as they were
 sent (a field left out stays as it is stored); `team_default`, nothing; `dime`, a levels.Change.
@@ -42,7 +45,7 @@ from cv_core.db.models.teams import Team
 from cv_core.db.saved_teams import plays
 from cv_core.sports import NBA
 from schemas.flows import (
-    ACCOUNT_SAVE, TEAM_LOOK, Look, SaveSettings, SettingsAnswer, SettingsKind, SettingsRefusal, Timer,
+    ACCOUNT_TAKE, TEAM_LOOK, Look, SaveSettings, SettingsAnswer, SettingsKind, SettingsRefusal, TakeSettings, Timer,
 )
 from schemas.notifications import NotificationPreferenceReq, NotificationTeamPreferenceReq
 from services.moves import automation_settings, pre_game
@@ -51,7 +54,9 @@ from services.moves import levels
 
 log = get_logger("settings_flow")
 
-RECEIPTS_KEPT = timedelta(hours=1)      # long past the last moment a save's answer may still be asked for
+RECEIPTS_KEPT = timedelta(days=7)       # long past the last moment the flows may still bring a save that is stored already
+
+type Save = TakeSettings | SaveSettings
 
 
 def _now() -> datetime:
@@ -66,33 +71,17 @@ def _aware(value: datetime) -> datetime:
 
 
 async def put(user_id: int, kind: SettingsKind, values: Mapping[str, Any], team_id: Optional[int] = None) -> None:
-    """Store settings a route has checked. Raises the refusal when they can't be saved after all."""
-    req = SaveSettings(kind=kind, team_id=team_id, values=dict(values), good_until=flows_client.good_until())
-    got: Optional[SettingsAnswer] = None
-    try:
-        got = await flows_client.run(ACCOUNT_SAVE, user_id, req, step=lambda: save_step(user_id, req),
-                                     idempotency_key=f"settings-{user_id}-{uuid.uuid4()}")
-    except flows_client.FlowsUnavailable as exc:
-        if exc.maybe_taken:
-            await flows_client.wait_out(req.good_until)     # after this it can't write over what follows
-    if got is None or got.outcome == "late":
-        log.error("settings_saved_directly", user_id=user_id, kind=kind, team_id=team_id,
-                  outcome=got.outcome if got is not None else None)
-        got = await run_db("settings.save", write, user_id, req)
-        await _tell(got.timed)
+    """Store settings a route has checked: they are in force once this returns. Raises the refusal when they can't be saved
+    after all, and FlowsUnavailable when Restate didn't take them."""
+    req = TakeSettings(kind=kind, team_id=team_id, values=dict(values), asked_at=_now())
+    got = (await flows_client.hand_over(ACCOUNT_TAKE, user_id, req, step=lambda: write_step(user_id, req),
+                                        idempotency_key=f"settings-{user_id}-{uuid.uuid4()}")).answer
+    if got is None:
+        log.warning("settings_save_unanswered", user_id=user_id, kind=kind, team_id=team_id)
+        got = await write_step(user_id, req)
     if got.error is not None:
         raise AppError(got.error.error_code, got.error.message, status_code=got.error.status_code,
                        api_status=api_status_for(got.error.status_code), log_level="info")
-
-
-async def _tell(timed: list[Timer]) -> None:
-    """Have the teams looked at: the flow that would have told them didn't run."""
-    now = _now()
-    for timer in timed:
-        if _aware(timer.due_at) > now:
-            continue            # a time it holds already, or finds in the rows
-        await flows_client.send(TEAM_LOOK, timer.key, Look(why="settings were saved"),
-                                idempotency_key=f"look-team-{timer.key}-{uuid.uuid4()}")
 
 
 async def team_added(user_id: int, team_id: int) -> None:
@@ -108,6 +97,10 @@ async def team_added(user_id: int, team_id: int) -> None:
 # ------------------------------- the step (flows -> the backend) ------------------------------- #
 
 
+async def write_step(user_id: int, req: TakeSettings) -> SettingsAnswer:
+    return await run_db("settings.write_step", write, user_id, req)
+
+
 async def save_step(user_id: int, req: SaveSettings) -> SettingsAnswer:
     try:
         return await run_db("settings.save_step", write, user_id, req, req.good_until)
@@ -115,7 +108,7 @@ async def save_step(user_id: int, req: SaveSettings) -> SettingsAnswer:
         return SettingsAnswer(outcome="late", timed=[])
 
 
-def write(user_id: int, req: SaveSettings, good_until: Optional[datetime] = None) -> SettingsAnswer:
+def write(user_id: int, req: Save, good_until: Optional[datetime] = None) -> SettingsAnswer:
     """The save, in one transaction, or the answer it gave when it was stored before. Raises TooLate past
     `good_until`."""
     with db.atomic():
@@ -125,6 +118,10 @@ def write(user_id: int, req: SaveSettings, good_until: Optional[datetime] = None
         if before is not None:      # stored in time, however late it is asked for again
             return before
         flows_client.in_time(good_until)
+        if isinstance(req, TakeSettings) and _left_behind(user_id, req):
+            return SettingsAnswer(outcome="refused", timed=[], error=SettingsRefusal(
+                status_code=409, error_code="SETTINGS_SAVED_SINCE",
+                message="Your settings were saved again in the meantime, so this change was left out. Reload to see what is in force"))
         if req.kind == "account":
             return _saved(user_id, req, _account(user_id, req))
         team_id = req.team_id
@@ -138,19 +135,32 @@ def write(user_id: int, req: SaveSettings, good_until: Optional[datetime] = None
         return _saved(user_id, req, write_kind(user_id, team_id, req))
 
 
-def _receipt(user_id: int, req: SaveSettings) -> Optional[SettingsAnswer]:
+def _which(req: Save) -> datetime:
+    """Which of the user's saves it is. The column still has the name from when a save was good until a time."""
+    return req.asked_at if isinstance(req, TakeSettings) else req.good_until
+
+
+def _receipt(user_id: int, req: Save) -> Optional[SettingsAnswer]:
     """What this save answered when it was stored; None: it wasn't yet."""
     row = db.execute_sql("SELECT answer::text FROM usr.settings_saves WHERE user_id = %s AND good_until = %s",
-                         (user_id, req.good_until)).fetchone()
+                         (user_id, _which(req))).fetchone()
     return SettingsAnswer.model_validate_json(row[0]) if row is not None else None
 
 
-def _saved(user_id: int, req: SaveSettings, timed: list[Timer]) -> SettingsAnswer:
+def _left_behind(user_id: int, req: TakeSettings) -> bool:
+    """Whether a later save is in force, which this one would undo. The order in the Account object sees to that, but not for a
+    save that was stored here, past its turn. That takes ANSWER_SECONDS, so an earlier one is older by then. Two that are younger
+    were sent at once, and came in the other order."""
+    return req.asked_at < _now() - timedelta(seconds=flows_client.ANSWER_SECONDS) and db.execute_sql(
+        "SELECT 1 FROM usr.settings_saves WHERE user_id = %s AND good_until > %s LIMIT 1", (user_id, req.asked_at)).fetchone() is not None
+
+
+def _saved(user_id: int, req: Save, timed: list[Timer]) -> SettingsAnswer:
     """The answer of a save just stored, kept beside it."""
     answer = SettingsAnswer(outcome="saved", timed=timed)
     db.execute_sql("DELETE FROM usr.settings_saves WHERE user_id = %s AND saved_at < now() - %s", (user_id, RECEIPTS_KEPT))
     db.execute_sql("INSERT INTO usr.settings_saves (user_id, good_until, kind, answer) VALUES (%s, %s, %s, %s::jsonb)",
-                   (user_id, req.good_until, req.kind, json.dumps(answer.model_dump(mode="json"))))
+                   (user_id, _which(req), req.kind, json.dumps(answer.model_dump(mode="json"))))
     return answer
 
 
@@ -182,7 +192,7 @@ def _stored(channels: Optional[dict]) -> Optional[dict]:
     return check_channels(channels) or None
 
 
-def _account(user_id: int, req: SaveSettings) -> list[Timer]:
+def _account(user_id: int, req: Save) -> list[Timer]:
     asked = NotificationPreferenceReq(**req.values)
     prefs = NotificationPreference.get_or_none(NotificationPreference.user == user_id)
     before = _before_tip(user_id)
@@ -223,7 +233,7 @@ def _own(user_id: int, team_id: int) -> Optional[NotificationTeamPreference]:
                                                   & (NotificationTeamPreference.team_id == team_id))
 
 
-def _team(user_id: int, team_id: int, req: SaveSettings) -> list[Timer]:
+def _team(user_id: int, team_id: int, req: Save) -> list[Timer]:
     row, before = _own(user_id, team_id), _before_tip(user_id)
     # Only the fields the caller actually sent are written, as the request model promises: an
     # omitted field keeps whatever the override already held, while an explicit null clears it
@@ -241,14 +251,14 @@ def _team(user_id: int, team_id: int, req: SaveSettings) -> list[Timer]:
     return _changed(user_id, before)
 
 
-def _team_default(user_id: int, team_id: int, req: SaveSettings) -> list[Timer]:
+def _team_default(user_id: int, team_id: int, req: Save) -> list[Timer]:
     row, before = _own(user_id, team_id), _before_tip(user_id)
     if row is not None:
         row.delete_instance()
     return _changed(user_id, before)
 
 
-def _dime(user_id: int, team_id: int, req: SaveSettings) -> list[Timer]:
+def _dime(user_id: int, team_id: int, req: Save) -> list[Timer]:
     before = _before_tip(user_id)
     after = levels.write(team_id, user_id, levels.Change(**req.values), _now())
     return _changed(user_id, before) or team_timer(after)       # one word for the team: a look does both parts

@@ -405,6 +405,11 @@ def test_the_re_check_says_why_a_chip_can_no_longer_be_applied(monkeypatch):
     monkeypatch.setattr(mod, "_team_pickup", lambda team_id, pid: SimpleNamespace(status="cancelled"))
     assert run(mod.problems(row(kind="cancel_pickup", action={"pickup_id": 70}), TEAM)) == \
         ["That pickup is no longer pending."]
+    from db.models.stream_lanes import StreamLane
+    for status, op, says in (("ended", "pause", ["That lane has ended."]), ("active", "resume", ["That lane is already running."]),
+                             ("paused", "pause", []), ("paused", "resume", [])):    # paused: a resume may be on its way to the row
+        monkeypatch.setattr(StreamLane, "get_or_none", lambda *_: SimpleNamespace(status=status))
+        assert run(mod.problems(row(kind="lane", action={"op": op, "lane_id": 7}), TEAM)) == says
 
 
 # ---- what reads a steering chip -------------------------------------------------------------

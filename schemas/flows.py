@@ -657,14 +657,27 @@ type SettingsOutcome = Annotated[
     Words({
         "saved": "it is in (by this call, or an earlier run of it)",
         "refused": "it can't be saved, and why",
-        "late": "the caller had stopped waiting by the time it ran, so nothing was done",
+        "late": "save: the caller had stopped waiting by the time it ran, so nothing was done",
     }),
 ]
 
 
+class TakeSettings(Message):
+    """Settings a user saved, checked by the backend, to store and to act on: what is due on a team follows from them. Its key
+    is the user's id, so what they save is stored in the order they saved it."""
+
+    kind: SettingsKind
+    """which settings"""
+    team_id: Optional[TeamId] = None
+    """the team they are for; none for the account's"""
+    values: dict[str, Any]
+    """the fields that were sent, as the backend stores them, passed on unread"""
+    asked_at: AwareDatetime
+    """when they were saved, to the microsecond, which says which of the user's saves this is: it is stored once"""
+
+
 class SaveSettings(Message):
-    """Settings a user saved, checked by the backend, to store and to act on: what is due on a team follows
-    from them."""
+    """Settings to store, as they were sent before TakeSettings."""
 
     kind: SettingsKind
     """which settings"""
@@ -731,9 +744,9 @@ TEAM_LOOK = Command("Team", "look", Look, Told,
 CHECKIN_RUN = Command("Checkin", "run", RunCheckin, CheckinAnswer,
                       "Run a check-in the backend has claimed, and run it again if it is cut off. The key is the "
                       "check-in's id.")
-ACCOUNT_SAVE = Command("Account", "save", SaveSettings, SettingsAnswer,
-                       "Save a user's settings, and have what follows from them look again. The key is the user's id: "
-                       "the account's own settings reach every team of the user's, so one save at a time.")
+ACCOUNT_TAKE = Command("Account", "take", TakeSettings, SettingsAnswer,
+                       "Store settings a user saved, however long that takes, and have what follows from them look again. The key is "
+                       "the user's id: the account's own settings reach every team of theirs, so one save at a time.")
 CALENDAR_LOOK = Command("Calendar", "look", Look, Told, "Have a job of the calendar look now.")
 LEAGUE_OPEN = Command("League", "open", OpenLeague, Told,
                       "Somebody has the league open: ask ESPN whether it has changed every few seconds until then. The "
@@ -744,9 +757,9 @@ LEAGUE_MOVED = Command("League", "moved", LeagueMoved, Told,
 
 # Every command the backend sends, for the contract.
 COMMANDS: tuple[Command, ...] = (PICKUP_TAKE, PICKUP_CALL_OFF, LANE_TAKE, LANE_UPDATE, ASK_TAKE, ASK_CALL_OFF, ASK_LOOK,
-                                 TEAM_LOOK, CHECKIN_RUN, ACCOUNT_SAVE, CALENDAR_LOOK, LEAGUE_OPEN, LEAGUE_MOVED)
+                                 TEAM_LOOK, CHECKIN_RUN, ACCOUNT_TAKE, CALENDAR_LOOK, LEAGUE_OPEN, LEAGUE_MOVED)
 
-# Pickups, lanes and asks as they were sent before, for what is on its way while the new ones are deployed. Nothing sends
+# Pickups, lanes, asks and settings as they were sent before, for what is on its way while the new ones are deployed. Nothing sends
 # these any more: the flows service lets go of them next, and then they are deleted
 PICKUP_SCHEDULE = Command("Pickup", "schedule", SchedulePickup, PickupAnswer,
                           "Store the pickup and time its first attempt.")
@@ -756,4 +769,6 @@ LANE_CHANGE = Command("Lane", "change", ChangeLane, LaneAnswer,
                       "Pause, resume or stop a lane, and time what is left. A pause or a stop calls off its pickup.")
 ASK_SCHEDULE = Command("Ask", "schedule", ScheduleAsk, AskAnswer, "Store the ask and time it.")
 ASK_CANCEL = Command("Ask", "cancel", CancelAsk, AskAnswer, "Call the ask off and time what is left.")
-GOING: tuple[Command, ...] = (PICKUP_SCHEDULE, PICKUP_CANCEL, LANE_START, LANE_CHANGE, ASK_SCHEDULE, ASK_CANCEL)
+ACCOUNT_SAVE = Command("Account", "save", SaveSettings, SettingsAnswer,
+                       "Save a user's settings, and have what follows from them look again.")
+GOING: tuple[Command, ...] = (PICKUP_SCHEDULE, PICKUP_CANCEL, LANE_START, LANE_CHANGE, ASK_SCHEDULE, ASK_CANCEL, ACCOUNT_SAVE)

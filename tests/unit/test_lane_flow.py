@@ -172,10 +172,11 @@ def test_a_stop_without_an_answer_is_done_here_too(flow, sent, what):
 
 @pytest.mark.unit
 @pytest.mark.parametrize("sent, says", [(GONE, "It will be, right after"), (lost(maybe_taken=False), "can't be reached either")])
-def test_a_lane_that_is_still_being_saved_is_stopped_in_line_behind_it(flow, sent, says):
+@pytest.mark.parametrize("status, word", [("ended", "stopped"), ("paused", "paused")])
+def test_a_lane_that_is_still_being_saved_is_stopped_or_paused_in_line_behind_it(flow, sent, says, status, word):
     flow.sent, flow.row = sent, None
-    with pytest.raises(flows_client.FlowsUnavailable, match="still being saved") as refused:
-        run(lane_flow.update(21, change(status="ended"), None))
+    with pytest.raises(flows_client.FlowsUnavailable, match=f"still being saved, so it isn't {word} yet") as refused:
+        run(lane_flow.update(21, change(status=status), None))
     assert says in refused.value.message and len(flow.calls) == 1
 
 
