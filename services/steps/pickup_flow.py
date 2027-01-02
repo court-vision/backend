@@ -102,6 +102,8 @@ DUPLICATE, LANE_HOLDS_DROP = "duplicate", "drop_is_lane_holder"
 REFUSED_HERE = {DUPLICATE: "he was already scheduled",
                 LANE_HOLDS_DROP: "a stream lane holds its spot with the player to drop"}
 
+CLAIM_BACK_SECONDS = 15.0       # how long a cancel waits for ESPN to give a claim back: its board, the cancel, and a look that it took
+
 # What the cancel step answers (`cancel_step`), so what the cancel command can.
 CANCEL_OUTCOMES: tuple[PickupOutcome, ...] = ("cancelled", "not_pending", "in_progress", "not_found", "claim_kept")
 
@@ -136,6 +138,12 @@ def _asked(team_id: int, add_player_id: int) -> tuple[int, bool]:
 def _get(pickup_id: int):
     Row = _model()
     return Row.get_or_none(Row.id == pickup_id)
+
+
+def _claim_is_in(team_id: int, pickup_id: int) -> bool:
+    Row = _model()
+    return (Row.select().where((Row.id == pickup_id) & (Row.team == team_id) & (Row.status == PENDING)
+                               & Row.claim_id.is_null(False)).exists())
 
 
 def _fields(pickup_id: int, req: SchedulePickup, now: datetime) -> dict[str, Any]:
@@ -288,12 +296,15 @@ async def cancel(team_id: int, pickup_id: int) -> tuple[PickupOutcome, Optional[
     """Call a pickup off through the team's Pickups object, and return what happened with the row. When no usable answer
     comes, the row is cancelled here, as the object's own step does: the owner can always call a pickup off, and a
     timer that the Pickup object still holds then finds it ended and stops. Raises FlowsUnavailable when it isn't stored yet:
-    the cancel then waits in line behind it, and nobody can say yet that it is off."""
+    the cancel then waits in line behind it, and nobody can say yet that it is off.
+
+    Taking a waiver claim back takes ESPN a few seconds, and its owner has to hear whether it is off, so that one is waited for."""
     in_line = True
+    wait = CLAIM_BACK_SECONDS if await run_db("pickup_flow.claim_is_in", _claim_is_in, team_id, pickup_id) else flows_client.ANSWER_SECONDS
     try:
         sent = await flows_client.hand_over(PICKUP_CALL_OFF, team_id, CallOffPickup(pickup_id=pickup_id),
                                             idempotency_key=f"cancel-{pickup_id}-{uuid.uuid4()}",
-                                            step=lambda: cancel_step(pickup_id, team_id))
+                                            step=lambda: cancel_step(pickup_id, team_id), answer_seconds=wait)
         got = sent.answer
         if got is not None and got.outcome in CANCEL_OUTCOMES and (got.pickup is not None or got.outcome == "not_found"):
             return got.outcome, _row(got)

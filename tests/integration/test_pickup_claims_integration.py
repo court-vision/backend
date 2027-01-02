@@ -100,6 +100,7 @@ def test_an_attempt_may_send_again_once_espn_shows_no_claim_of_its(user, team):
 def test_a_cancel_holds_the_pickup_while_it_takes_the_claim_back(user, team):
     row = _claimed(user, team)
     other = Team.create(user_id=user.user_id, team_identifier="x", league_info="{}")
+    assert pickup_flow._claim_is_in(team.team_id, row.id) and not pickup_flow._claim_is_in(other.team_id, row.id)
     assert svc._hold_claim(other.team_id, row.id, NOW) is None
     held, reason, when = svc._hold_claim(team.team_id, row.id, NOW)
     assert (held.reason, held.attempts, reason, when) == ("in_progress", row.attempts + 1, "claim_in", RUN)
@@ -121,7 +122,7 @@ def test_a_cancel_that_died_gives_the_pickup_up_when_its_lease_runs_out(user, te
 
 def test_a_pickup_without_a_claim_or_with_an_attempt_running_isnt_held(user, team):
     plain = _pickup(user, team)
-    assert svc._hold_claim(team.team_id, plain.id, NOW) is None
+    assert svc._hold_claim(team.team_id, plain.id, NOW) is None and not pickup_flow._claim_is_in(team.team_id, plain.id)
     ScheduledPickup.update(status="cancelled").execute()
     looking = _claimed(user, team)
     svc._claim_due(RUN, looking.id)
