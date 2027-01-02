@@ -18,6 +18,7 @@ from typestry import features
 from cv_core.errors import AppError, ServiceUnavailableError
 from schemas.common import ApiStatus
 from schemas.lineup_editor import LineupPlayer, DaySent
+from schemas.scheduled_pickup import ScheduledPickup
 from services.moves import lineup_editor_service
 from services.desks import week_desk as svc
 from services.moves.lineup_editor_service import LineupEditorService, RosterMoveInvalid, RosterStale
@@ -113,7 +114,7 @@ class Planner:
         op, day = ask["op"], ask["day"] if ask["day"] is not None else 0
         plan = {"id": 0, "team": ask["team"], "day": None, "moves": [], "carries": None, "add": None, "games": None,
                 "lands": None, "drop": None, "timing": None, "leaves": None, "scheduled": False, "gain": 1.5,
-                "addsLeft": None, "choice": False, "over": None, "benched": False}
+                "addsLeft": None, "choice": False, "over": None, "benched": False, "claim": None}
         if op["kind"] in ("swap", "start", "bench", "set"):
             players = ([op["a"], op["b"]] if op["kind"] == "swap" else [m[0] for m in op["moves"]] if op["kind"] == "set"
                        else [op["p"]])
@@ -126,7 +127,7 @@ class Planner:
         elif op["kind"] == "add" and day >= self.later:
             plan.update(kind="add", day=DAYS[day], scheduled=True)
             write = {"kind": "schedule", "add": op["fa"], "drop": op["drop"], "day": day, "scoring_period_id": 60 + day,
-                     "start_over_idle": not op["bench"]}
+                     "start_over_idle": not op["bench"], "claim_on_waivers": op.get("claim") is True}
         elif op["kind"] == "add":
             plan.update(kind="add")
             write = {"kind": "transact", "add": op["fa"], "drop": op["drop"], "scoring_period_id": 60,
@@ -254,7 +255,7 @@ def test_an_add_is_planned_with_the_market_s_free_agents(authed_client, owned, w
     asked = planner.asked[0][1]
     assert asked["pool"] == POOL and asked["desk"] == {"pool_teams": ["SAS"]}
     # A `cv` too old to show who sits for a scheduled pickup says nothing of it: he joins the bench
-    assert asked["ask"]["op"] == {"kind": "add", "fa": 4432, "drop": None, "bench": True}
+    assert asked["ask"]["op"] == {"kind": "add", "fa": 4432, "drop": None, "bench": True, "claim": None}
     assert week.pools == 1
 
 
@@ -365,6 +366,19 @@ def test_an_add_on_a_later_day_is_a_scheduled_pickup(authed_client, owned, week,
         True, "queued: it tries before Thu 12/24's games, and the Week desk's pickups list shows how it goes")
     assert writes.made == [("schedule", {"add_player_id": 4432, "scoring_period_id": 62, "start_over_idle": not bench,
                                          "claim_on_waivers": False})]
+
+
+@pytest.mark.api
+@pytest.mark.parametrize("claim", [None, False, True])
+def test_a_pickup_claims_him_off_waivers_only_when_the_terminal_asked(authed_client, owned, week, planner, writes, claim):
+    op = {"kind": "add", "fa": 4432, "drop": None, **({} if claim is None else {"claim": claim})}
+    p = plan(authed_client, op, day=2)
+    # Left out by a `cv` too old to ask, which the service then isn't told of as a no
+    assert planner.asked[0][1]["ask"]["op"]["claim"] is claim
+    when = "his claim goes in before ESPN runs them early Thu 12/24" if claim else "it tries before Thu 12/24's games"
+    assert sent(authed_client, p["id"]) == (True, f"queued: {when}, and the Week desk's pickups list shows how it goes")
+    [(_, req)] = writes.made
+    assert req["claim_on_waivers"] is (claim is True)
 
 
 @pytest.mark.api
@@ -646,9 +660,10 @@ def auto(monkeypatch, planner):
     """The service's plan for `ir`, `auto` and `cancel`, and what each write path beside the pinned one
     is asked: `.lineups` the whole lineups sent, `.cancelled` the pickups called off. `.days` is the
     days the week's plan writes, `.fill` today's fill (or the error it fails with), `.refuse` a
-    day's error by its ESPN number, `.has_it` the ones ESPN had already."""
+    day's error by its ESPN number, `.has_it` the ones ESPN had already, `.claims` the move a pickup's
+    waiver claim was, by the pickup."""
     seen = SimpleNamespace(days=[0, 1, 2], lineups=[], cancelled=[], fills=0, fill=[(5104157, 11)], refuse={},
-                           has_it=set(), version="v1")
+                           has_it=set(), version="v1", claims={})
     other = planner.__call__
 
     def answer(payload):
@@ -692,7 +707,10 @@ def auto(monkeypatch, planner):
         if pickup_id in seen.refuse:
             raise seen.refuse[pickup_id]
         seen.cancelled.append((team.team_id, pickup_id))
-        return SimpleNamespace(status=ApiStatus.SUCCESS, message="cancelled", data=None)
+        return SimpleNamespace(status=ApiStatus.SUCCESS, message="cancelled", data=ScheduledPickup(
+            id=pickup_id, team_id=team.team_id, scoring_period_id=62, nba_date="2026-12-24", status="cancelled",
+            add={"player_id": 4432, "name": "Toumani Camara"}, not_before_at="2026-12-24T00:00:00Z",
+            created_at="2026-12-22T17:00:00Z", claim_on_waivers=True, audit_id=seen.claims.get(pickup_id)))
 
     seen.unseen = set()
     monkeypatch.setattr(LineupEditorService, "plan_today", staticmethod(plan_today))
@@ -773,6 +791,9 @@ def test_a_pickup_is_called_off(authed_client, owned, week, auto):
     assert auto.cancelled == []
     assert sent(authed_client, p["id"]) == (True, "called off: nothing goes to ESPN")
     assert auto.cancelled == [(7, 31)]
+    auto.claims = {33: 900}
+    p = plan(authed_client, {"kind": "cancel", "pickup": 33})
+    assert sent(authed_client, p["id"]) == (True, "called off, and his waiver claim on ESPN with it")
     auto.refuse = {32: ServiceUnavailableError("PICKUP_BUSY", "it is being made right now")}
     p = plan(authed_client, {"kind": "cancel", "pickup": 32})
     assert sent(authed_client, p["id"]) == (False, "it is being made right now")

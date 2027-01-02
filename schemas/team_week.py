@@ -134,6 +134,9 @@ class OpAdd(ApiModel):
     bench: bool = Field(default=True, description=(
         "Scheduled for a day with a full lineup: he joins the bench. False: he starts over a starter with no game, "
         "which the plan then says. A `cv` too old to show who sits leaves it out"))
+    claim: Optional[bool] = Field(default=None, description=(
+        "Claim him off waivers: a pickup for the day they end, whose plan says what a won claim costs. False: not, and the "
+        "answer says where he could be claimed. A `cv` too old to ask for it leaves it out"))
 
 
 class OpAuto(ApiModel):
@@ -266,6 +269,7 @@ class WriteSchedule(ApiModel):
     day: int = Field(ge=0, lt=MAX_DAYS)
     scoring_period_id: int = Field(gt=0)
     start_over_idle: bool = False                # on a full lineup he starts over a starter with no game
+    claim_on_waivers: bool = False               # a claim goes in the evening before, if he is still on waivers
 
 
 class WriteCancel(ApiModel):
