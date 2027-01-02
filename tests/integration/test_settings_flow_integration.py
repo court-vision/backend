@@ -2,12 +2,11 @@
 Integration: a save of settings as a step (services/steps/settings_flow.py) against the real schema: the account's,
 one team's, back to the account's, and Dime's levels. What each stores is what its route stored before; the
 times that follow are named exactly when something a time rests on changed, a step that runs again
-gives the answer it gave and stores nothing over what was saved since, and one that comes too late writes nothing.
+gives the answer it gave and stores nothing over what was saved since.
 """
 
 import asyncio
 import json
-import time
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
@@ -16,12 +15,12 @@ import pytest
 from api.v1.internal import notifications as route
 from cv_core.errors import AppError
 from core.settings import settings
-from db.base import db, run_db
+from db.base import db
 from db.models.autopilot import Autopilot
 from cv_core.db.models.notifications import NotificationPreference, NotificationTeamPreference
 from cv_core.db.models.teams import Team
 from cv_core.db.models.users import User
-from schemas.flows import SaveSettings
+from schemas.flows import SaveSettings, TakeSettings
 from schemas.notifications import NotificationPreferenceReq, NotificationTeamPreferenceReq
 from services.clients import flows_client
 from services.steps import settings_flow
@@ -60,14 +59,13 @@ def _team(user, name="Minomjep"):
     return Team.create(user_id=user.user_id, team_identifier=f"552315826{name}", league_info=json.dumps(info))
 
 
-def req(kind, values=None, team=None, wait=13.0):
-    return SaveSettings(kind=kind, team_id=team.team_id if team is not None else None, values=values or {},
-                        good_until=_now() + timedelta(seconds=wait))
+def req(kind, values=None, team=None, ago=timedelta()):
+    return TakeSettings(kind=kind, team_id=team.team_id if team is not None else None, values=values or {}, asked_at=_now() - ago)
 
 
 def step(user, sent):
     """The step's answer, and whose times follow from it."""
-    got = run(settings_flow.save_step(user.user_id, sent))
+    got = run(settings_flow.write_step(user.user_id, sent))
     return got, {(t.object, t.key) for t in got.timed}
 
 
@@ -132,7 +130,7 @@ def test_a_team_s_own_values_and_back_to_the_account_s(me):
 def test_a_team_that_is_not_the_user_s_is_refused(me):
     theirs = _team(_user(2))
     for kind, values in (("team", {"lineup_alerts_enabled": True}), ("team_default", {}), ("dime", {"checkins": True})):
-        got = run(settings_flow.save_step(me.user_id, req(kind, values, theirs)))
+        got = run(settings_flow.write_step(me.user_id, req(kind, values, theirs)))
         assert (got.outcome, got.error.status_code, got.error.error_code) == ("refused", 404, "TEAM_NOT_FOUND")
     assert NotificationTeamPreference.select().count() == 0 and Autopilot.select().count() == 0
 
@@ -164,14 +162,16 @@ def test_dime_s_levels_time_the_team_and_so_does_what_the_switch_does_to_the_lin
     assert key not in step(me, req("dime", {"levels": {"lanes": "act"}}, team))[1]
 
 
-def test_a_step_that_comes_too_late_writes_nothing(me):
-    team = _team(me)
-    for sent in (req("account", {"lineup_alerts_enabled": True}, wait=-1),
-                 req("team", {"lineup_alerts_enabled": True}, team, wait=-1),
-                 req("dime", {"checkins": True, "levels": {}}, team, wait=-1)):
-        assert step(me, sent)[0].outcome == "late"
-    assert (NotificationPreference.select().count(), NotificationTeamPreference.select().count(),
-            Autopilot.select().count()) == (0, 0, 0)
+def test_a_save_as_it_was_sent_before_is_stored_once_and_not_too_late(me):
+    """What may be on its way while this is deployed (settings_flow.save_step)."""
+    def sent(wait):
+        return SaveSettings(kind="account", values={"alert_minutes_before": 45}, good_until=_now() + timedelta(seconds=wait))
+    assert run(settings_flow.save_step(me.user_id, sent(-1))).outcome == "late" and NotificationPreference.select().count() == 0
+    once = sent(13)
+    assert run(settings_flow.save_step(me.user_id, once)).outcome == "saved"
+    step(me, req("account", {"alert_minutes_before": 60}))
+    assert run(settings_flow.save_step(me.user_id, once)).outcome == "saved"
+    assert NotificationPreference.get(NotificationPreference.user == me.user_id).alert_minutes_before == 60
 
 
 def _team_row(team):
@@ -190,55 +190,51 @@ def _paused(team):
     ("team_default", {}, None, lambda me, team: _team_row(team).alert_minutes_before == 25),
     ("dime", {"autopilot": True, "levels": {}}, {"checkins": False, "levels": {}}, lambda me, team: _paused(team)),
 ])
-def test_a_save_whose_answer_was_lost_never_undoes_a_later_one(me, monkeypatch, kind, first, second, holds):
-    """It was stored, its answer never came, and the user saved again meanwhile: the write its caller falls
-    back on finds that it was done."""
-    team, told = _team(me), []
+def test_a_save_that_comes_again_never_undoes_a_later_one(me, monkeypatch, kind, first, second, holds):
+    """Restate has it and the flows are down, so `put` stores it. Then the user saves again, and then the flow brings the first."""
+    team, sent = _team(me), []
     own = team if kind != "account" else None
     if kind == "team_default":
         NotificationTeamPreference.create(user=me.user_id, team_id=team.team_id, lineup_alerts_enabled=True)
 
-    async def call(command, key, sent, *, idempotency_key):
-        told.append(("stored", await run_db("test.step", settings_flow.write, me.user_id, _passed_on(sent), sent.good_until)))
-        # The later save: another of its kind, or for a reset, values of the team's own again
-        later = req(kind, second, own) if second is not None else req("team", {"alert_minutes_before": 25}, team)
-        await run_db("test.later", settings_flow.write, me.user_id, later)
-        raise flows_client.FlowsUnavailable()
-
-    async def send(command, key, message, *, idempotency_key):
-        told.append((command.object, key))
-        return True
-
-    async def waited(until):
-        pass
-    monkeypatch.setattr(settings, "restate_ingress_url", "http://restate:8080")
-    monkeypatch.setattr(flows_client, "call", call)
-    monkeypatch.setattr(flows_client, "send", send)
-    monkeypatch.setattr(flows_client, "wait_out", waited)
+    async def hand_over(command, key, message, *, idempotency_key, step):
+        sent.append(message)
+        return flows_client.HandedOver(None)
+    monkeypatch.setattr(flows_client, "hand_over", hand_over)
     run(settings_flow.put(me.user_id, kind, first, own.team_id if own is not None else None))
+    # Another of its kind, or for a reset, values of the team's own again
+    step(me, req(kind, second, own) if second is not None else req("team", {"alert_minutes_before": 25}, team))
+    timed = step(me, _passed_on(sent[0]))[1]
     assert holds(me, team)
-    # What it had named is told again, since the flow that would have told them may not have
-    (_, stored), *looks = told
-    assert looks == [(t.object, t.key) for t in stored.timed if t.due_at <= _now()]
+    assert timed == (looks_at(team) if kind != "team" else set())       # what the first had named: nobody else told them
+
+
+def test_a_save_that_was_never_in_force_stays_out_once_the_user_has_saved_again(me):
+    """Restate had the first, and the backend went down before it stored it: its user saw an error, and saved another."""
+    left = req("account", {"alert_minutes_before": 45}, ago=timedelta(minutes=2))
+    step(me, req("account", {"alert_minutes_before": 60}))
+    got, timed = step(me, _passed_on(left))
+    assert (got.outcome, got.error.error_code, timed) == ("refused", "SETTINGS_SAVED_SINCE", set())
+    assert NotificationPreference.get(NotificationPreference.user == me.user_id).alert_minutes_before == 60
+    # Two at once may come in the other order, and with nothing saved since the late one is what the user wants
+    assert step(me, req("account", {"lineup_alerts_enabled": False}, ago=timedelta(seconds=5)))[0].outcome == "saved"
+    other = _user(3)
+    assert step(other, left)[0].outcome == "saved"
 
 
 def _passed_on(sent):
     """The command as the step brings it: through JSON, and Go's times, which drop the zeros at the end."""
     body = json.loads(sent.model_dump_json())
-    at = datetime.fromisoformat(body["good_until"])
-    body["good_until"] = at.strftime("%Y-%m-%dT%H:%M:%S.%f").rstrip("0").rstrip(".") + "Z"
-    return SaveSettings.model_validate_json(json.dumps(body))
+    at = datetime.fromisoformat(body["asked_at"])
+    body["asked_at"] = at.strftime("%Y-%m-%dT%H:%M:%S.%f").rstrip("0").rstrip(".") + "Z"
+    return TakeSettings.model_validate_json(json.dumps(body))
 
 
-def test_a_done_save_asked_for_again_past_its_time_says_what_it_did(me):
-    sent = req("account", {"lineup_alerts_enabled": True}, wait=0.3)
-    got = step(me, sent)[0]
-    time.sleep(0.4)
-    assert got.outcome == "saved" and step(me, sent)[0] == got and run(settings_flow.save_step(me.user_id, sent)) == got
-    # A user's next save drops the answers nobody can ask for any more, and only theirs
+def test_a_user_s_next_save_drops_the_answers_nobody_can_ask_for_any_more(me):
     other = _user(2)
+    step(me, req("account", {"lineup_alerts_enabled": True}))
     step(other, req("account", {}))
-    db.execute_sql("UPDATE usr.settings_saves SET saved_at = now() - interval '61 minutes'")
+    db.execute_sql("UPDATE usr.settings_saves SET saved_at = now() - interval '169 hours'")
     step(me, req("account", {"alert_minutes_before": 30}))
     kept = db.execute_sql("SELECT user_id, count(*) FROM usr.settings_saves GROUP BY 1 ORDER BY 1").fetchall()
     assert [tuple(k) for k in kept] == [(me.user_id, 1), (other.user_id, 1)]
@@ -261,23 +257,20 @@ def test_the_routes_answer_from_the_rows_the_step_wrote(me):
     assert run(route.delete_team_preference(999_999, user))["message"] == "Team not found"
 
 
-def test_a_save_lands_when_restate_is_out_of_reach(me, monkeypatch):
-    team, user, sent = _team(me), SimpleNamespace(user_id=me.user_id), []
+def test_nothing_is_saved_when_restate_is_out_of_reach(me, monkeypatch):
+    team, user, tried = _team(me), SimpleNamespace(user_id=me.user_id), []
 
-    async def call(*args, **kwargs):
+    async def hand_over(command, key, message, *, idempotency_key, step):
+        tried.append(message.kind)
         raise flows_client._untaken()
-
-    async def send(command, key, message, *, idempotency_key):
-        sent.append((command.object, key))
-        return False
-    monkeypatch.setattr(settings, "restate_ingress_url", "http://restate:8080")
     monkeypatch.setattr(settings, "autopilot_enabled", True)
     monkeypatch.setattr(settings, "ai_agent_user_ids", [me.user_id])
-    monkeypatch.setattr(flows_client, "call", call)
-    monkeypatch.setattr(flows_client, "send", send)
-    assert run(route.update_preferences(NotificationPreferenceReq(lineup_alerts_enabled=True), user)).data.lineup_alerts_enabled
-    run(checkins.set_autopilot(me.user_id, team.team_id, levels.Change(checkins=True)))
-    assert Autopilot.get(Autopilot.team_id == team.team_id).paused_at is None
-    assert sent == [("Team", str(team.team_id))] * 2
+    monkeypatch.setattr(flows_client, "hand_over", hand_over)
+    with pytest.raises(flows_client.FlowsUnavailable):
+        run(route.update_preferences(NotificationPreferenceReq(lineup_alerts_enabled=True), user))
+    with pytest.raises(flows_client.FlowsUnavailable):
+        run(checkins.set_autopilot(me.user_id, team.team_id, levels.Change(checkins=True)))
     with pytest.raises(AppError):
         run(checkins.set_autopilot(me.user_id, team.team_id, levels.Change()))      # nothing to change: never sent
+    assert tried == ["account", "dime"]
+    assert NotificationPreference.select().count() == 0 and Autopilot.select().count() == 0

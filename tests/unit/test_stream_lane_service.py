@@ -688,8 +688,12 @@ def test_pause_and_notify(h, monkeypatch):
     step = h.steps[0]
     assert step.attempts is None and step.fields["status"] == "paused" and step.fields["notify"] == "desk"
     assert step.event["action"] == "paused"
-    with pytest.raises(NotFoundError):
+    # One that isn't stored yet: a pause goes in line behind it, and the flow says when there is no such lane
+    with pytest.raises(NotFoundError, match="^Stream lane not found$"):
         run(svc.StreamLaneService.update(TEAM, LEAGUE, 8, StreamLaneUpdateReq(status="paused")))
+    for change in (dict(status="active"), dict(notify="desk")):
+        with pytest.raises(NotFoundError, match="may still be being saved"):
+            run(svc.StreamLaneService.update(TEAM, LEAGUE, 8, StreamLaneUpdateReq(**change)))
 
 
 @pytest.mark.unit
@@ -844,6 +848,16 @@ def test_a_chip_that_isnt_this_step_changes_nothing(h, monkeypatch, chip):
     with pytest.raises(ConflictError, match="Already sent"):
         run(svc.StreamLaneService.stop(TEAM, 7, 41))
     assert not h.steps and not h.cancelled and chip.sent == []
+    # A pause is never stale: a lane that reads paused may have a resume on its way, which only a pause behind it stops
+    chip.refuse, sent = None, []
+    _team_lane(h, monkeypatch, lane(status="paused"))
+
+    async def update(team_id, req, row):
+        sent.append((team_id, req.status, req.reason))
+        return svc.lane_schema(row)
+    monkeypatch.setattr(lane_flow, "update", update)
+    run(svc.StreamLaneService.update(TEAM, LEAGUE, 7, StreamLaneUpdateReq(status="paused", proposal_id=41)))
+    assert sent == [(21, "paused", "paused_by_dime")] and chip.sent == [41]
 
 
 # ---- a settled lane pickup ------------------------------------------------------------------------

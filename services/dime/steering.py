@@ -674,8 +674,7 @@ async def problems(row: Any, team: Any) -> list[str]:
             (StreamLane.id == lid) & (StreamLane.team == team.team_id)), action.get("lane_id"))
         if lane is None or lane.status == "ended":
             return ["That lane has ended."]
-        if action.get("op") == "pause" and lane.status != "active":
-            return ["That lane is already paused."]
+        # Not so for a pause: a lane that reads paused may have a resume on its way
         if action.get("op") == "resume" and lane.status != "paused":
             return ["That lane is already running."]
         return []

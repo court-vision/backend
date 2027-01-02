@@ -15,7 +15,7 @@ service with the shared pipeline bearer token.
     POST /v1/internal/flows/facts                   whose teams what came in from outside is about
     POST /v1/internal/flows/teams/{team}/look       a look at a team: its daily actions and lineup, a check-in
     POST /v1/internal/flows/checkins/{id}/run       run one of Dime's check-ins to its end
-    POST /v1/internal/flows/accounts/{user}/save    store settings a user saved
+    POST /v1/internal/flows/accounts/{user}/write   store settings a user saved
     POST /v1/internal/flows/questions/redact        the daily sweep of old question texts
     POST /v1/internal/flows/timers                  every timer the rows call for
 
@@ -53,10 +53,12 @@ from schemas.flows import (
     SchedulePickup,
     ScratchedPlayer,
     ScratchStepResp,
+    SettingsAnswer,
     SettingsStepResp,
     StartLane,
     TakeAsk,
     TakeLane,
+    TakeSettings,
     TeamStepResp,
     TimersStepResp,
     UpdateLane,
@@ -191,12 +193,21 @@ async def run_checkin(checkin_id: int, req: RunCheckin):
     return CheckinStepResp(status=ApiStatus.SUCCESS, message=got.outcome, data=got)
 
 
-@router.post("/accounts/{user_id}/save", response_model=SettingsStepResp)
-async def save_settings(user_id: int, req: SaveSettings):
+def _settings(got: SettingsAnswer) -> SettingsStepResp:
+    return SettingsStepResp(status=ApiStatus.SUCCESS, message=got.outcome, data=got)
+
+
+@router.post("/accounts/{user_id}/write", response_model=SettingsStepResp)
+async def write_settings(user_id: int, req: TakeSettings):
     """Store the settings a user saved, and say which objects have to look again. Run again, it answers as it
     did."""
-    got = await settings_flow.save_step(user_id, req)
-    return SettingsStepResp(status=ApiStatus.SUCCESS, message=got.outcome, data=got)
+    return _settings(await settings_flow.write_step(user_id, req))
+
+
+@router.post("/accounts/{user_id}/save", response_model=SettingsStepResp, deprecated=True)
+async def save_settings(user_id: int, req: SaveSettings):
+    """write_settings, as it was asked for before TakeSettings."""
+    return _settings(await settings_flow.save_step(user_id, req))
 
 
 @router.post("/questions/redact", response_model=RetentionStepResp)

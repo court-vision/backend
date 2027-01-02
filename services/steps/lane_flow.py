@@ -60,6 +60,7 @@ from services.moves.stream_lane_service import (
     ACTIVE,
     ALREADY_STREAMING,
     ENDED,
+    PAUSED,
     RETRY,
     TOO_MANY_LANES,
     StreamLaneBusy,
@@ -143,7 +144,8 @@ async def start(team_id: int, req: TakeLane) -> StreamLane:
 async def update(team_id: int, req: UpdateLane, lane: Any = None) -> StreamLane:
     """Change a lane through the team's Lane object, which times what is left, and return it as it is then. `lane`: its row as
     it was read; None when it isn't stored yet. Raises what the change was refused with, and FlowsUnavailable when a resume,
-    or a pause of a lane that reads paused, didn't get to Restate, or when the lane to stop isn't stored yet: the stop then waits in line behind it."""
+    or a pause of a lane that reads paused, didn't get to Restate, or when the lane to pause or stop isn't stored yet: that then
+    waits in line behind it."""
     got, in_line = None, True
     try:
         got = (await flows_client.hand_over(LANE_UPDATE, team_id, req, step=lambda: update_step(team_id, req),
@@ -162,8 +164,9 @@ async def update(team_id: int, req: UpdateLane, lane: Any = None) -> StreamLane:
         log.warning("stream_lane_update_unanswered", team_id=team_id, lane_id=req.lane_id, status=req.status, in_line=in_line)
         got = await update_step(team_id, req)
         if got.outcome == "not_found":
-            raise flows_client.FlowsUnavailable(message="That stream lane is still being saved, so it isn't stopped yet. " + (
-                "It will be, right after it is saved: reload in a minute to see it ended" if in_line else
+            word = "paused" if req.status == PAUSED else "stopped"
+            raise flows_client.FlowsUnavailable(message=f"That stream lane is still being saved, so it isn't {word} yet. " + (
+                f"It will be, right after it is saved: reload in a minute to see it {word}" if in_line else
                 "The scheduler can't be reached either: try again in a minute"))
     if got.outcome != "changed":
         raise _refusal(got.outcome)

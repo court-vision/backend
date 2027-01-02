@@ -1089,16 +1089,18 @@ class StreamLaneService:
     async def update(team, league_info: LeagueInfo, lane_id: int, req: StreamLaneUpdateReq, *,
                      by: str = "user") -> StreamLaneResp:
         lane = await run_db("lane.get", _team_lane, team.team_id, lane_id)
-        if lane is None:
-            raise NotFoundError("STREAM_LANE_NOT_FOUND", "Stream lane not found")
-        if lane.status == ENDED:
+        if lane is None and req.status != PAUSED:   # a pause goes in line behind a lane on its way, as a stop does
+            raise NotFoundError("STREAM_LANE_NOT_FOUND", "Stream lane not found. If you just started it, it may still be "
+                                                         "being saved: reload in a minute")
+        if lane is not None and lane.status == ENDED:
             raise StreamLaneEnded()
         op = {PAUSED: "pause", ACTIVE: "resume"}.get(req.status or "") if req.proposal_id is not None else None
         if req.proposal_id is not None and op is None:
             raise _chip_mismatch()
-        chip = await _dime_chip(team, req.proposal_id, op, lane_id=lane.id)
-        if chip is not None and (lane.status == PAUSED) == (op == "pause"):
-            raise ConflictError("AI_PROPOSAL_STALE", f"That lane is already {'paused' if op == 'pause' else 'running'}")
+        chip = await _dime_chip(team, req.proposal_id, op, lane_id=lane_id)
+        paused = lane is not None and lane.status == PAUSED
+        if chip is not None and op == "resume" and not paused:
+            raise ConflictError("AI_PROPOSAL_STALE", "That lane is already running")
         now = datetime.now(timezone.utc)
         changes: dict[str, Any] = {}
         message = "Stream lane updated"
@@ -1110,7 +1112,7 @@ class StreamLaneService:
             # is being made right now), and its day is decided again on resume.
             changes.update(status=PAUSED, **(_by_dime(chip, "pause", by) or dict(reason="paused_by_user")))
             message = "Stream lane paused"
-        elif req.status == ACTIVE and lane.status == PAUSED:
+        elif req.status == ACTIVE and paused:
             resumed = await StreamLaneService._resume_fields(team, league_info, lane, now)
             if resumed is None:      # the matchup has no day left: the lane ends instead
                 changes.update(status=ENDED, reason="matchup_over")
@@ -1120,8 +1122,8 @@ class StreamLaneService:
                 message = "Stream lane resumed"
         if changes:
             from services.steps import lane_flow
-            data = await lane_flow.update(team.team_id, UpdateLane(lane_id=lane.id, **changes), lane)
-            log.info("stream_lane_updated", team_id=team.team_id, lane_id=lane.id, changes=sorted(changes),
+            data = await lane_flow.update(team.team_id, UpdateLane(lane_id=lane_id, **changes), lane)
+            log.info("stream_lane_updated", team_id=team.team_id, lane_id=lane_id, changes=sorted(changes),
                      proposal_id=req.proposal_id)
         else:
             data = lane_schema(lane)
