@@ -314,6 +314,7 @@ def test_the_answer_is_laid_out_in_rows():
     assert (wemby.name, wemby.espn_id, wemby.team, wemby.position) == ("Victor Wembanyama", 501, "SAS", "C")
     assert (wemby.primary_position, wemby.positions) == ("C", ["C", "PF/C", "F/C", "UT"])
     assert (wemby.cv_rank, wemby.value, wemby.value_source, wemby.season_games) == (1, 55.2, "projection", 65.0)
+    assert (wemby.season_value, wemby.over) == (None, None)     # a game is worth the same to everybody
     assert (wemby.market_rank, wemby.adp, wemby.auction_value, wemby.market_delta) == (2, 1.8, 62.0, 1)
     assert (wemby.playoff_games, wemby.playoff_light_games, wemby.playoff_games_by_week) == (13, 4, [3, 4, 3, 3])
     assert (wemby.projected_gp, wemby.last_season_gp, wemby.value_season) == (72, None, None)
